@@ -1,0 +1,1303 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useEffect } from 'react';
+import { 
+  Wrench, BookOpen, FileText, CheckSquare, Award, HelpCircle, 
+  Clock, User, CheckCircle, Calendar, ChevronRight, LogOut, 
+  ArrowRight, Inbox, AlertTriangle, TrendingUp, Key, Check,
+  Download, Eye, Trophy, Flame, Play, EyeOff, Sparkles, Upload
+} from 'lucide-react';
+import { 
+  TkrUser, TkrModul, TkrTugas, TkrNilai, TkrKehadiran, 
+  Language, StudentProgress, Badge, OnlineRegistration
+} from '../types';
+import { TKR_SUBJECTS, DICTIONARY } from '../data/mockData';
+import { getSpreadsheetValues, writeSpreadsheetValues } from '../lib/googleSheets';
+
+interface StudentPortalProps {
+  language: Language;
+  googleToken: string | null;
+  selectedSpreadsheetId: string;
+  studentUser: TkrUser | null;
+  setStudentUser: (user: TkrUser | null) => void;
+  addNotification: (titleId: string, titleEn: string, msgId: string, msgEn: string, type?: 'info' | 'warning' | 'achievement') => void;
+  // Local fallbacks in case GSheet is disconnected
+  localUsers: TkrUser[];
+  localModuls: TkrModul[];
+  localTugas: TkrTugas[];
+  localNilais: TkrNilai[];
+  localKehadirans: TkrKehadiran[];
+  setLocalTugas: React.Dispatch<React.SetStateAction<TkrTugas[]>>;
+  setLocalKehadirans: React.Dispatch<React.SetStateAction<TkrKehadiran[]>>;
+  setLocalUsers: React.Dispatch<React.SetStateAction<TkrUser[]>>;
+}
+
+export default function StudentPortal({
+  language,
+  googleToken,
+  selectedSpreadsheetId,
+  studentUser,
+  setStudentUser,
+  addNotification,
+  localUsers,
+  localModuls,
+  localTugas,
+  localNilais,
+  localKehadirans,
+  setLocalTugas,
+  setLocalKehadirans,
+  setLocalUsers
+}: StudentPortalProps) {
+  const dict = DICTIONARY[language];
+
+  // Login credentials form states
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [isAuthenticating, setIsAuthenticating] = useState(false);
+
+  // Portal dynamic active tab
+  const [studentTab, setStudentTab] = useState<'modul' | 'tugas' | 'nilai' | 'kuis' | 'kehadiran' | 'profil'>('modul');
+
+  // GSheet live state
+  const [liveModuls, setLiveModuls] = useState<TkrModul[]>([]);
+  const [liveTugas, setLiveTugas] = useState<TkrTugas[]>([]);
+  const [liveNilais, setLiveNilais] = useState<TkrNilai[]>([]);
+  const [liveKehadirans, setLiveKehadirans] = useState<TkrKehadiran[]>([]);
+  const [isLoadingLiveDb, setIsLoadingLiveDb] = useState(false);
+
+  // Interactive Quiz State
+  const [quizSubjectId, setQuizSubjectId] = useState<string>('pmkr');
+  const [quizAnswers, setQuizAnswers] = useState<Record<string, number>>({});
+  const [quizSubmitted, setQuizSubmitted] = useState<boolean>(false);
+  const [quizScore, setQuizScore] = useState<number | null>(null);
+
+  // File submission upload simulator states
+  const [selectedTugasId, setSelectedTugasId] = useState<string | null>(null);
+  const [uploadedFileName, setUploadedFileName] = useState('');
+  const [tugasNote, setTugasNote] = useState('');
+  const [isSubmittingTugas, setIsSubmittingTugas] = useState(false);
+
+  // Password change form states
+  const [oldPassword, setOldPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [isChangingPass, setIsChangingPass] = useState(false);
+
+  // Active student's computed stats
+  const activeUserTugas = (googleToken && selectedSpreadsheetId && liveTugas.length > 0)
+    ? liveTugas.filter(t => t.username === studentUser?.username)
+    : localTugas.filter(t => t.username === studentUser?.username);
+
+  const activeUserNilais = (googleToken && selectedSpreadsheetId && liveNilais.length > 0)
+    ? liveNilais.filter(n => n.username === studentUser?.username)
+    : localNilais.filter(n => n.username === studentUser?.username);
+
+  const activeUserKehadirans = (googleToken && selectedSpreadsheetId && liveKehadirans.length > 0)
+    ? liveKehadirans.filter(k => k.username === studentUser?.username)
+    : localKehadirans.filter(k => k.username === studentUser?.username);
+
+  const currentSubject = TKR_SUBJECTS.find(s => s.id === quizSubjectId) || TKR_SUBJECTS[0];
+
+  // 1. Fetch live data from Google Sheets if connected
+  const fetchLiveDatabase = async () => {
+    if (!googleToken || !selectedSpreadsheetId) return;
+    setIsLoadingLiveDb(true);
+    try {
+      // Fetch Modul
+      const modulRows = await getSpreadsheetValues(googleToken, selectedSpreadsheetId, "Modul!A2:E20");
+      if (modulRows && modulRows.length > 0) {
+        setLiveModuls(modulRows.map(row => ({
+          id: row[0] || '',
+          title: row[1] || '',
+          description: row[2] || '',
+          category: row[3] || '',
+          link: row[4] || ''
+        })));
+      }
+
+      // Fetch Tugas
+      const tugasRows = await getSpreadsheetValues(googleToken, selectedSpreadsheetId, "Tugas!A2:F100");
+      if (tugasRows && tugasRows.length > 0) {
+        setLiveTugas(tugasRows.map(row => ({
+          id: row[0] || '',
+          title: row[1] || '',
+          deadline: row[2] || '',
+          status: (row[3] as any) || 'Belum Selesai',
+          score: Number(row[4]) || 0,
+          username: row[5] || ''
+        })));
+      }
+
+      // Fetch Nilai
+      const nilaiRows = await getSpreadsheetValues(googleToken, selectedSpreadsheetId, "Nilai!A2:F100");
+      if (nilaiRows && nilaiRows.length > 0) {
+        setLiveNilais(nilaiRows.map(row => ({
+          username: row[0] || '',
+          subject: row[1] || '',
+          quizScore: Number(row[2]) || 0,
+          assignmentScore: Number(row[3]) || 0,
+          examScore: Number(row[4]) || 0,
+          totalScore: Number(row[5]) || 0
+        })));
+      }
+
+      // Fetch Kehadiran
+      const kehadiranRows = await getSpreadsheetValues(googleToken, selectedSpreadsheetId, "Kehadiran!A2:D150");
+      if (kehadiranRows && kehadiranRows.length > 0) {
+        setLiveKehadirans(kehadiranRows.map(row => ({
+          date: row[0] || '',
+          status: (row[1] as any) || 'Hadir',
+          notes: row[2] || '',
+          username: row[3] || ''
+        })));
+      }
+    } catch (err) {
+      console.error('Error fetching live Student database:', err);
+    } finally {
+      setIsLoadingLiveDb(false);
+    }
+  };
+
+  // Sync automatically when GSheet is connected/selected
+  useEffect(() => {
+    if (googleToken && selectedSpreadsheetId) {
+      fetchLiveDatabase();
+    }
+  }, [googleToken, selectedSpreadsheetId, studentUser]);
+
+  // Handle Login submission
+  const handleStudentLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    setIsAuthenticating(true);
+
+    const normUsername = username.trim().toLowerCase();
+    const normPassword = password.trim();
+
+    try {
+      // 1. Try Google Sheets Auth if connected
+      if (googleToken && selectedSpreadsheetId) {
+        const usersRows = await getSpreadsheetValues(googleToken, selectedSpreadsheetId, "Users!A2:F100");
+        if (usersRows && usersRows.length > 0) {
+          const matchedRow = usersRows.find(
+            row => row[0]?.toLowerCase() === normUsername && row[1] === normPassword
+          );
+
+          if (matchedRow) {
+            const matchedUser: TkrUser = {
+              username: matchedRow[0],
+              role: (matchedRow[2] as any) || 'siswa',
+              fullName: matchedRow[3] || matchedRow[0],
+              className: matchedRow[4] || 'XI TKR',
+              points: Number(matchedRow[5]) || 0
+            };
+
+            if (matchedUser.role !== 'siswa') {
+              setAuthError(language === 'id' ? 'Akses ditolak. Silakan login di tab Admin.' : 'Access denied. Please authenticate under the Admin tab.');
+              setIsAuthenticating(false);
+              return;
+            }
+
+            setStudentUser(matchedUser);
+            localStorage.setItem('tkr_student_user', JSON.stringify(matchedUser));
+            addNotification(
+              'Login Berhasil!',
+              'Login Successful!',
+              `Selamat datang kembali, ${matchedUser.fullName}! Portal siswa aktif.`,
+              `Welcome back, ${matchedUser.fullName}! Student dashboard is online.`,
+              'info'
+            );
+            setIsAuthenticating(false);
+            return;
+          }
+        }
+      }
+
+      // 2. Fallback / Offline local users check
+      const matchedLocal = localUsers.find(
+        u => u.username.toLowerCase() === normUsername && u.password === normPassword
+      );
+
+      if (matchedLocal) {
+        if (matchedLocal.role !== 'siswa') {
+          setAuthError(language === 'id' ? 'Akses ditolak. Silakan login di tab Admin.' : 'Access denied. Please authenticate under Admin.');
+          setIsAuthenticating(false);
+          return;
+        }
+
+        setStudentUser(matchedLocal);
+        localStorage.setItem('tkr_student_user', JSON.stringify(matchedLocal));
+        addNotification(
+          'Login Offline Berhasil!',
+          'Offline Login Successful!',
+          `Selamat datang kembali, ${matchedLocal.fullName} (Akses Luring).`,
+          `Welcome back, ${matchedLocal.fullName} (Offline mode enabled).`,
+          'info'
+        );
+      } else {
+        setAuthError(language === 'id' ? 'Username atau password salah!' : 'Invalid username or password!');
+      }
+    } catch (err: any) {
+      console.error(err);
+      setAuthError(language === 'id' ? `Error koneksi Google Sheets: ${err.message}` : `Google Sheets sync failed: ${err.message}`);
+    } finally {
+      setIsAuthenticating(false);
+    }
+  };
+
+  // Log out student
+  const handleStudentLogout = () => {
+    setStudentUser(null);
+    localStorage.removeItem('tkr_student_user');
+    setUsername('');
+    setPassword('');
+    addNotification(
+      'Sesi Siswa Berakhir',
+      'Student Session Ended',
+      'Anda telah keluar dengan aman dari portal siswa.',
+      'You have safely logged out from your student terminal.',
+      'info'
+    );
+  };
+
+  // Quiz Option Selector
+  const selectOption = (questionId: string, optionIndex: number) => {
+    if (quizSubmitted) return;
+    setQuizAnswers(prev => ({ ...prev, [questionId]: optionIndex }));
+  };
+
+  // Handle Quiz Submission
+  const handleQuizSubmit = async () => {
+    let correctCount = 0;
+    const questions = currentSubject.quizQuestions;
+    
+    questions.forEach((q) => {
+      if (quizAnswers[q.id] === q.correctAnswerIndex) {
+        correctCount++;
+      }
+    });
+
+    const isPerfect = correctCount === questions.length;
+    const scorePct = Math.round((correctCount / questions.length) * 100);
+    setQuizScore(scorePct);
+    setQuizSubmitted(true);
+
+    const bonusXP = isPerfect ? 150 : correctCount * 40;
+    if (studentUser) {
+      const updatedUser = { ...studentUser, points: studentUser.points + bonusXP };
+      setStudentUser(updatedUser);
+      localStorage.setItem('tkr_student_user', JSON.stringify(updatedUser));
+
+      // Update GSheets or local state users too!
+      if (googleToken && selectedSpreadsheetId) {
+        try {
+          const usersRows = await getSpreadsheetValues(googleToken, selectedSpreadsheetId, "Users!A1:F50");
+          if (usersRows && usersRows.length > 0) {
+            const updatedRows = usersRows.map(row => {
+              if (row[0]?.toLowerCase() === studentUser.username.toLowerCase()) {
+                row[5] = String(updatedUser.points);
+              }
+              return row;
+            });
+            await writeSpreadsheetValues(googleToken, selectedSpreadsheetId, `Users!A1:F${usersRows.length}`, updatedRows);
+          }
+        } catch (err) {
+          console.error('Failed to sync quiz points to GSheet:', err);
+        }
+      } else {
+        setLocalUsers(prev => prev.map(u => u.username === studentUser.username ? updatedUser : u));
+      }
+
+      addNotification(
+        'Kuis Selesai!',
+        'Quiz Finished!',
+        `Hasil kuis ${currentSubject.titleId}: Nilai ${scorePct}%. Anda memperoleh +${bonusXP} XP!`,
+        `Quiz ${currentSubject.titleEn} completed: Scored ${scorePct}%. Earned +${bonusXP} XP!`,
+        isPerfect ? 'achievement' : 'info'
+      );
+    }
+  };
+
+  // Submit Homework / Assignment Simulator
+  const handleSubmitTugas = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedTugasId || !uploadedFileName.trim() || !studentUser) return;
+
+    setIsSubmittingTugas(true);
+    try {
+      if (googleToken && selectedSpreadsheetId) {
+        const rows = await getSpreadsheetValues(googleToken, selectedSpreadsheetId, "Tugas!A1:F100");
+        if (rows && rows.length > 0) {
+          const updatedRows = rows.map(row => {
+            if (row[0] === selectedTugasId && row[5]?.toLowerCase() === studentUser.username.toLowerCase()) {
+              row[3] = 'Selesai';
+              row[4] = '90'; // Automated diagnostic grading from teacher
+            }
+            return row;
+          });
+          await writeSpreadsheetValues(googleToken, selectedSpreadsheetId, `Tugas!A1:F${rows.length}`, updatedRows);
+          await fetchLiveDatabase();
+        }
+      } else {
+        setLocalTugas(prev => prev.map(t => {
+          if (t.id === selectedTugasId && t.username === studentUser.username) {
+            return { ...t, status: 'Selesai', score: 90 };
+          }
+          return t;
+        }));
+      }
+
+      // Add points
+      const updatedUser = { ...studentUser, points: studentUser.points + 50 };
+      setStudentUser(updatedUser);
+      localStorage.setItem('tkr_student_user', JSON.stringify(updatedUser));
+
+      addNotification(
+        'Tugas Berhasil Dikirim!',
+        'Assignment Submitted!',
+        `Jawaban Anda untuk tugas ID: ${selectedTugasId} telah terunggah. Anda mendapat +50 XP!`,
+        `Your submission for Assignment ID: ${selectedTugasId} was successfully uploaded. Gained +50 XP!`,
+        'achievement'
+      );
+
+      setSelectedTugasId(null);
+      setUploadedFileName('');
+      setTugasNote('');
+    } catch (err: any) {
+      console.error(err);
+      alert(language === 'id' ? 'Gagal mengunggah tugas!' : 'Failed to upload assignment!');
+    } finally {
+      setIsSubmittingTugas(false);
+    }
+  };
+
+  // Change Student Password Sync
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!oldPassword.trim() || !newPassword.trim() || !studentUser) return;
+
+    setIsChangingPass(true);
+    try {
+      if (googleToken && selectedSpreadsheetId) {
+        const rows = await getSpreadsheetValues(googleToken, selectedSpreadsheetId, "Users!A1:F50");
+        if (rows && rows.length > 0) {
+          const targetIndex = rows.findIndex(
+            row => row[0]?.toLowerCase() === studentUser.username.toLowerCase()
+          );
+
+          if (targetIndex !== -1) {
+            if (rows[targetIndex][1] !== oldPassword) {
+              alert(language === 'id' ? 'Kata sandi lama tidak cocok!' : 'Incorrect old password!');
+              setIsChangingPass(false);
+              return;
+            }
+            rows[targetIndex][1] = newPassword;
+            await writeSpreadsheetValues(googleToken, selectedSpreadsheetId, `Users!A1:F${rows.length}`, rows);
+            alert(language === 'id' ? 'Kata sandi berhasil diperbarui!' : 'Password successfully updated!');
+          }
+        }
+      } else {
+        const idx = localUsers.findIndex(u => u.username === studentUser.username);
+        if (idx !== -1) {
+          if (localUsers[idx].password !== oldPassword) {
+            alert(language === 'id' ? 'Kata sandi lama tidak cocok!' : 'Incorrect old password!');
+            setIsChangingPass(false);
+            return;
+          }
+          setLocalUsers(prev => prev.map(u => u.username === studentUser.username ? { ...u, password: newPassword } : u));
+          alert(language === 'id' ? 'Kata sandi luring berhasil diperbarui!' : 'Offline password successfully updated!');
+        }
+      }
+
+      setOldPassword('');
+      setNewPassword('');
+    } catch (err: any) {
+      console.error(err);
+      alert(language === 'id' ? 'Gagal memperbarui sandi!' : 'Failed to update password!');
+    } finally {
+      setIsChangingPass(false);
+    }
+  };
+
+  // Calculated attendance rate
+  const totalDays = activeUserKehadirans.length;
+  const daysPresent = activeUserKehadirans.filter(k => k.status === 'Hadir').length;
+  const attendanceRate = totalDays > 0 ? Math.round((daysPresent / totalDays) * 100) : 100;
+
+  // Render Login Screen if not authenticated
+  if (!studentUser) {
+    return (
+      <div className="py-16 bg-gradient-to-br from-gray-50 via-white to-gray-100 dark:from-gray-950 dark:via-gray-900 dark:to-black min-h-screen flex items-center justify-center p-4">
+        <div className="w-full max-w-md p-8 rounded-3xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900/85 backdrop-blur-md shadow-2xl relative overflow-hidden transition-all duration-300">
+          <div className="absolute top-0 right-0 w-24 h-24 bg-brand-orange/5 rounded-bl-full pointer-events-none" />
+          
+          <div className="text-center space-y-2 mb-8">
+            <div className="mx-auto w-12 h-12 rounded-2xl bg-brand-orange text-white flex items-center justify-center shadow-lg shadow-brand-orange/20 animate-pulse-glow">
+              <User className="w-6 h-6" />
+            </div>
+            <h2 className="text-xl font-black font-sans text-gray-900 dark:text-white uppercase tracking-tight">
+              {language === 'id' ? 'Portal Siswa TKR' : 'TKR Student Terminal'}
+            </h2>
+            <p className="text-xs text-gray-500 max-w-xs mx-auto">
+              {language === 'id' 
+                ? 'Akses tugas, modul belajar, nilai, kuis interaktif, dan riwayat presensi yang terhubung ke Google Sheets.'
+                : 'Access your coursework, grades, workshop quizzes, and attendance logs securely.'
+              }
+            </p>
+          </div>
+
+          <form onSubmit={handleStudentLogin} className="space-y-4">
+            {authError && (
+              <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900/30 text-left flex items-start gap-2 text-[11px] text-red-600 dark:text-red-400">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{authError}</span>
+              </div>
+            )}
+
+            <div className="text-left space-y-1">
+              <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Username / NISN</label>
+              <input
+                type="text"
+                required
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="e.g. siswa1"
+                className="w-full px-3.5 py-2.5 text-xs rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-white focus:ring-2 focus:ring-brand-orange"
+              />
+            </div>
+
+            <div className="text-left space-y-1">
+              <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Password</label>
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full pl-3.5 pr-10 py-2.5 text-xs rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-white focus:ring-2 focus:ring-brand-orange"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  className="absolute right-3 top-3 text-gray-400 hover:text-gray-600"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={isAuthenticating}
+              className="w-full py-2.5 bg-brand-orange hover:bg-brand-orange/95 disabled:opacity-50 text-white font-bold text-xs rounded-xl shadow-lg shadow-brand-orange/15 transition-all cursor-pointer hover:shadow-xl flex items-center justify-center gap-1.5"
+            >
+              <span>{isAuthenticating ? 'Authenticating...' : language === 'id' ? 'Masuk ke Portal' : 'Unlock Portal'}</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </form>
+
+          {/* Quick Demo Help Panel */}
+          <div className="mt-8 pt-5 border-t border-gray-150 dark:border-gray-800 text-left space-y-2">
+            <div className="flex items-center justify-between text-[10px] font-mono">
+              <span className="text-gray-400 uppercase tracking-wider">Database Status:</span>
+              {googleToken && selectedSpreadsheetId ? (
+                <span className="text-emerald-500 font-bold">● GOOGLE SHEETS LIVE</span>
+              ) : (
+                <span className="text-amber-500 font-bold">● OFFLINE LOCAL MODE</span>
+              )}
+            </div>
+            
+            <p className="text-[10px] text-gray-400 leading-relaxed bg-gray-50 dark:bg-gray-950 p-2.5 rounded-xl border border-gray-100 dark:border-gray-900">
+              💡 <strong>Demo Accounts</strong> (GSheet Seeded / Local Fallback):<br />
+              • Student 1: <code className="text-brand-orange font-bold">siswa1</code> / pass: <code className="text-brand-orange">siswa123</code><br />
+              • Student 2: <code className="text-brand-orange font-bold">siswa2</code> / pass: <code className="text-brand-orange">siswa123</code>
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="py-8 bg-gray-50 dark:bg-gray-950 min-h-screen transition-colors duration-300">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        
+        {/* STUDENT CARD COMPACT HEADER */}
+        <div className="p-6 rounded-3xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm text-left mb-8 relative overflow-hidden flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+          <div className="absolute top-0 right-0 w-32 h-32 bg-brand-orange/5 rounded-bl-full pointer-events-none" />
+          
+          <div className="flex items-center gap-4">
+            <div className="relative">
+              <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-brand-orange to-amber-500 text-white font-sans font-black text-lg flex items-center justify-center shadow-lg shadow-brand-orange/20">
+                {studentUser.fullName.charAt(0)}
+              </div>
+              <span className="absolute -bottom-1 -right-1 p-1 bg-green-500 rounded-full border border-white text-white text-[8px]" title="Siswa Aktif">
+                <Check className="w-3 h-3" />
+              </span>
+            </div>
+
+            <div className="space-y-0.5">
+              <span className="text-[9px] font-mono font-bold uppercase text-brand-orange bg-brand-orange/10 px-2 py-0.5 rounded-full">
+                {studentUser.className}
+              </span>
+              <h2 className="text-lg font-black text-gray-900 dark:text-white font-sans mt-1">
+                {studentUser.fullName}
+              </h2>
+              <div className="flex items-center gap-3 text-xs text-gray-500 dark:text-gray-400">
+                <span>ID: <code className="font-mono font-bold text-gray-900 dark:text-white">{studentUser.username}</code></span>
+                <span>•</span>
+                <span className="flex items-center gap-1"><Trophy className="w-3.5 h-3.5 text-amber-500" /> {studentUser.points} XP</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            {googleToken && selectedSpreadsheetId && (
+              <span className="text-[10px] font-mono bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 px-3 py-1.5 rounded-xl font-bold uppercase">
+                ⚡ GSheets Connected
+              </span>
+            )}
+            <button
+              onClick={handleStudentLogout}
+              className="px-4 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-750 text-gray-700 dark:text-gray-300 font-bold text-xs rounded-xl flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>{language === 'id' ? 'Keluar' : 'Sign Out'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* 6 CUSTOM MENU INTERACTIVE TAB SELECTOR */}
+        <div className="flex overflow-x-auto gap-2 pb-3 mb-6 scrollbar-thin scrollbar-thumb-gray-200 dark:scrollbar-thumb-gray-800">
+          {[
+            { id: 'modul', icon: <BookOpen className="w-4 h-4" />, labelId: 'Modul Belajar', labelEn: 'Learning Modules' },
+            { id: 'tugas', icon: <CheckSquare className="w-4 h-4" />, labelId: 'Tugas Mandiri', labelEn: 'Assignments' },
+            { id: 'nilai', icon: <Award className="w-4 h-4" />, labelId: 'Nilai Akademik', labelEn: 'Academic Report' },
+            { id: 'kuis', icon: <HelpCircle className="w-4 h-4" />, labelId: 'Kuis Otomotif', labelEn: 'Interactive Quiz' },
+            { id: 'kehadiran', icon: <Clock className="w-4 h-4" />, labelId: 'Presensi Kehadiran', labelEn: 'Attendance' },
+            { id: 'profil', icon: <User className="w-4 h-4" />, labelId: 'Profil Saya', labelEn: 'My Profile' },
+          ].map((item) => (
+            <button
+              key={item.id}
+              onClick={() => setStudentTab(item.id as any)}
+              className={`flex items-center gap-2 px-4 py-3 rounded-2xl text-xs font-bold whitespace-nowrap transition-all duration-200 cursor-pointer ${
+                studentTab === item.id
+                  ? 'bg-brand-orange text-white shadow-lg shadow-brand-orange/15'
+                  : 'bg-white dark:bg-gray-900 border border-gray-200/60 dark:border-gray-800 text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800'
+              }`}
+            >
+              {item.icon}
+              <span>{language === 'id' ? item.labelId : item.labelEn}</span>
+            </button>
+          ))}
+        </div>
+
+        {/* ACTIVE COMPONENT VIEWPORT */}
+        <div className="min-h-[450px]">
+          
+          {/* TAB 1: MODUL BELAJAR */}
+          {studentTab === 'modul' && (
+            <div className="space-y-6 animate-fadeIn text-left">
+              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+                <div>
+                  <h3 className="text-base font-black text-gray-900 dark:text-white font-sans uppercase tracking-tight">
+                    {language === 'id' ? 'Materi & Modul Digital TKR' : 'TKR Digital Courseware'}
+                  </h3>
+                  <p className="text-xs text-gray-500">
+                    {language === 'id' 
+                      ? 'Unduh modul resmi pembelajaran Teknik Kendaraan Ringan ter-update.'
+                      : 'Download and study curriculum materials for light vehicle automotive maintenance.'
+                    }
+                  </p>
+                </div>
+              </div>
+
+              {/* Capaian Pembelajaran (CP) Kurikulum Merdeka Cards */}
+              <div className="p-5 rounded-2xl border border-brand-blue/30 dark:border-brand-blue/50 bg-brand-blue/[0.03] dark:bg-brand-blue/[0.02] flex flex-col md:flex-row gap-5 items-start md:items-center justify-between">
+                <div className="space-y-1">
+                  <span className="text-[9px] font-mono font-bold bg-brand-blue/15 text-brand-blue dark:text-neon-cyan px-2.5 py-0.5 rounded-full uppercase">
+                    Kurikulum Merdeka CP
+                  </span>
+                  <h4 className="text-xs font-bold text-gray-900 dark:text-white font-sans">
+                    {language === 'id' ? 'Capaian Pembelajaran (CP) Resmi Kejuruan Otomotif' : 'Official Automotive Vocational Learning Achievements (CP)'}
+                  </h4>
+                  <p className="text-[11px] text-gray-500 leading-relaxed max-w-2xl">
+                    {language === 'id' 
+                      ? 'Pedoman kompetensi keahlian Dasar-Dasar Teknik Otomotif (Fase E) dan Teknik Kendaraan Ringan (Fase F) berdasarkan standar Kementerian Pendidikan, Kebudayaan, Riset, dan Teknologi.'
+                      : 'Skill competency guidelines for Fundamentals of Automotive Engineering (Phase E) and Light Vehicle Engineering (Phase F) under Ministry regulations.'
+                    }
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2 shrink-0">
+                  <a
+                    href="https://guru.kemendikdasmen.go.id/kurikulum/referensi-penerapan/capaian-pembelajaran/smk/dasar-dasar-teknik-otomotif/fase-e/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3 py-1.5 rounded-xl bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 hover:border-brand-orange text-[10px] font-bold text-gray-700 dark:text-gray-300 flex items-center gap-1.5 transition-all shadow-sm"
+                  >
+                    <BookOpen className="w-3.5 h-3.5 text-brand-orange" />
+                    <span>{language === 'id' ? 'Fase E (Kelas X)' : 'Phase E (Grade X)'}</span>
+                  </a>
+                  <a
+                    href="https://guru.kemendikdasmen.go.id/kurikulum/referensi-penerapan/capaian-pembelajaran/smk/teknik-kendaraan-ringan/fase-f/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3 py-1.5 rounded-xl bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 hover:border-brand-orange text-[10px] font-bold text-gray-700 dark:text-gray-300 flex items-center gap-1.5 transition-all shadow-sm"
+                  >
+                    <Wrench className="w-3.5 h-3.5 text-brand-blue" />
+                    <span>{language === 'id' ? 'Fase F (Kelas XI - XII)' : 'Phase F (Grade XI - XII)'}</span>
+                  </a>
+                </div>
+              </div>
+
+              {/* Grid of Course Modules */}
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                {(googleToken && selectedSpreadsheetId && liveModuls.length > 0 ? liveModuls : localModuls).map((mod, idx) => (
+                  <div
+                    key={mod.id || idx}
+                    className="p-5 rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 hover:border-brand-orange transition-all duration-300 flex flex-col justify-between"
+                  >
+                    <div className="space-y-3">
+                      <div className="flex justify-between items-center">
+                        <span className="text-[9px] font-mono font-bold bg-brand-orange/15 text-brand-orange px-2.5 py-0.5 rounded-full uppercase">
+                          {mod.category}
+                        </span>
+                        <code className="text-[10px] font-mono text-gray-400">{mod.id}</code>
+                      </div>
+                      <h4 className="text-xs font-black text-gray-900 dark:text-white line-clamp-1">
+                        {mod.title}
+                      </h4>
+                      <p className="text-[11px] text-gray-500 dark:text-gray-400 leading-relaxed line-clamp-3">
+                        {mod.description}
+                      </p>
+                    </div>
+
+                    <div className="mt-5 pt-4 border-t border-gray-100 dark:border-gray-850 flex gap-2">
+                      <a
+                        href={mod.link || "https://example.com"}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex-1 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-750 text-gray-700 dark:text-gray-300 text-center font-bold text-[10px] rounded-lg flex items-center justify-center gap-1"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>{language === 'id' ? 'Buka Online' : 'Open Link'}</span>
+                      </a>
+                      <button
+                        onClick={() => alert(language === 'id' ? 'Modul berhasil diunduh ke penyimpanan lokal.' : 'Module downloaded to internal storage.')}
+                        className="px-3 py-2 bg-brand-orange/10 hover:bg-brand-orange text-brand-orange hover:text-white transition-all text-[10px] rounded-lg flex items-center justify-center"
+                        title="Download PDF"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: TUGAS MANDIRI */}
+          {studentTab === 'tugas' && (
+            <div className="space-y-6 animate-fadeIn text-left">
+              <div>
+                <h3 className="text-base font-black text-gray-900 dark:text-white font-sans uppercase tracking-tight">
+                  {language === 'id' ? 'Daftar Tugas Mandiri Siswa' : 'Your Assignments & Coursework'}
+                </h3>
+                <p className="text-xs text-gray-500">
+                  {language === 'id' 
+                    ? 'Kumpulkan hasil praktek bengkel atau teori Anda langsung di sini.'
+                    : 'Submit workshop reports or theory exercises and track grading feedback.'
+                  }
+                </p>
+              </div>
+
+              {activeUserTugas.length === 0 ? (
+                <div className="py-12 border border-dashed border-gray-200 dark:border-gray-800 rounded-2xl text-center text-gray-500">
+                  <Inbox className="w-10 h-10 mx-auto mb-2 text-gray-300" />
+                  <p className="text-xs">{language === 'id' ? 'Belum ada tugas terdaftar untuk Anda!' : 'No coursework records found!'}</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  {activeUserTugas.map((tug) => (
+                    <div
+                      key={tug.id}
+                      className="p-5 rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 flex flex-col justify-between"
+                    >
+                      <div className="space-y-3">
+                        <div className="flex justify-between items-start">
+                          <div className="space-y-1">
+                            <span className="text-[10px] font-mono text-gray-400 uppercase font-bold">ID: {tug.id}</span>
+                            <h4 className="text-xs font-black text-gray-900 dark:text-white">
+                              {tug.title}
+                            </h4>
+                          </div>
+                          <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full ${
+                            tug.status === 'Selesai'
+                              ? 'bg-green-100 text-green-700 dark:bg-green-950/20 dark:text-green-400'
+                              : 'bg-amber-100 text-amber-700 dark:bg-amber-950/20 dark:text-amber-400'
+                          }`}>
+                            {tug.status === 'Selesai' ? (language === 'id' ? '✓ Selesai' : '✓ Completed') : (language === 'id' ? '⌛ Belum Selesai' : '⌛ Unsubmitted')}
+                          </span>
+                        </div>
+
+                        <div className="flex justify-between items-center text-[11px] text-gray-500 border-t border-gray-100 dark:border-gray-850 pt-3">
+                          <span>Deadline: <strong className="text-gray-800 dark:text-gray-300 font-mono">{tug.deadline}</strong></span>
+                          {tug.status === 'Selesai' && (
+                            <span>{language === 'id' ? 'Nilai:' : 'Grade:'} <strong className="text-green-600 text-xs font-mono">{tug.score || '90'}/100</strong></span>
+                          )}
+                        </div>
+                      </div>
+
+                      {tug.status !== 'Selesai' && (
+                        <button
+                          onClick={() => setSelectedTugasId(tug.id)}
+                          className="mt-4 w-full py-2 bg-brand-orange hover:bg-brand-orange/90 text-white font-bold text-xs rounded-lg transition-colors cursor-pointer"
+                        >
+                          {language === 'id' ? 'Kirim Jawaban' : 'Submit Response'}
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Upload Assignment modal overlay */}
+              {selectedTugasId && (
+                <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+                  <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-3xl p-6 max-w-md w-full text-left space-y-4 shadow-2xl animate-scaleUp">
+                    <div className="flex justify-between items-center border-b border-gray-100 dark:border-gray-850 pb-3">
+                      <h4 className="text-xs font-black uppercase text-gray-900 dark:text-white">
+                        {language === 'id' ? 'Unggah Berkas Tugas' : 'Upload Assignment'}
+                      </h4>
+                      <button onClick={() => setSelectedTugasId(null)} className="text-gray-400 hover:text-gray-600">✕</button>
+                    </div>
+
+                    <form onSubmit={handleSubmitTugas} className="space-y-4">
+                      <p className="text-[11px] text-gray-500">
+                        {language === 'id' 
+                          ? `Mengirim laporan pekerjaan bengkel Anda untuk tugas ID: ${selectedTugasId}.`
+                          : `Submit your practical workbook file for assignment ID: ${selectedTugasId}.`
+                        }
+                      </p>
+
+                      <div className="border-2 border-dashed border-gray-200 dark:border-gray-800 rounded-xl p-6 text-center hover:border-brand-orange cursor-pointer transition-colors" onClick={() => setUploadedFileName('laporan_praktek_tuneup_siswa1.pdf')}>
+                        <Upload className="w-8 h-8 text-gray-400 mx-auto mb-2" />
+                        <span className="text-[11px] font-bold text-gray-700 dark:text-gray-300">
+                          {uploadedFileName ? `✓ ${uploadedFileName}` : (language === 'id' ? 'Klik untuk memilih berkas PDF/Gambar' : 'Click to select report file (PDF/Image)')}
+                        </span>
+                        <p className="text-[9px] text-gray-400 mt-1 font-mono">PDF, ZIP, PNG, Max 10MB</p>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{language === 'id' ? 'Catatan Tambahan' : 'Notes to teacher'}</label>
+                        <textarea
+                          rows={2}
+                          value={tugasNote}
+                          onChange={(e) => setTugasNote(e.target.value)}
+                          placeholder="e.g. Sudah saya lakukan penyetelan katup Pak..."
+                          className="w-full px-3 py-2 text-xs rounded-lg border border-gray-300 dark:border-gray-800 bg-white dark:bg-gray-950 text-gray-900 dark:text-white"
+                        />
+                      </div>
+
+                      <div className="flex gap-2 pt-2">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedTugasId(null)}
+                          className="flex-1 py-2 bg-gray-100 dark:bg-gray-800 rounded-xl text-gray-700 dark:text-gray-300 font-bold text-xs cursor-pointer"
+                        >
+                          {language === 'id' ? 'Batal' : 'Cancel'}
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={isSubmittingTugas || !uploadedFileName}
+                          className="flex-1 py-2 bg-green-600 hover:bg-green-700 text-white font-bold text-xs rounded-xl disabled:opacity-50 cursor-pointer"
+                        >
+                          {isSubmittingTugas ? 'Sending...' : (language === 'id' ? 'Kirim Sekarang' : 'Submit report')}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 3: NILAI AKADEMIK */}
+          {studentTab === 'nilai' && (
+            <div className="space-y-6 animate-fadeIn text-left">
+              <div>
+                <h3 className="text-base font-black text-gray-900 dark:text-white font-sans uppercase tracking-tight">
+                  {language === 'id' ? 'Laporan Hasil Nilai & Raport' : 'Your Academic Report Card'}
+                </h3>
+                <p className="text-xs text-gray-500">
+                  {language === 'id' 
+                    ? 'Rekap nilai kuis, tugas, dan ujian praktik bengkel Anda secara detail.'
+                    : 'A comprehensive summary of automotive quiz checkpoints and teacher evaluation scores.'
+                  }
+                </p>
+              </div>
+
+              {activeUserNilais.length === 0 ? (
+                <div className="py-12 border border-dashed border-gray-200 dark:border-gray-800 rounded-2xl text-center text-gray-500">
+                  <Inbox className="w-10 h-10 mx-auto mb-2 text-gray-300" />
+                  <p className="text-xs">{language === 'id' ? 'Belum ada data nilai semester!' : 'No gradebook entries recorded yet!'}</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+                  
+                  {/* Detailed Table */}
+                  <div className="lg:col-span-2 space-y-4">
+                    <div className="overflow-x-auto rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900">
+                      <table className="w-full text-xs text-left text-gray-500">
+                        <thead className="text-[10px] text-gray-700 uppercase bg-gray-50 dark:bg-gray-950 dark:text-gray-400">
+                          <tr>
+                            <th className="px-4 py-3">{language === 'id' ? 'Mata Pelajaran TKR' : 'Automotive Subject'}</th>
+                            <th className="px-4 py-3">Kuis</th>
+                            <th className="px-4 py-3">Tugas</th>
+                            <th className="px-4 py-3">Ujian</th>
+                            <th className="px-4 py-3 text-right">Nilai Akhir</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-gray-150 dark:divide-gray-800">
+                          {activeUserNilais.map((nil, idx) => (
+                            <tr key={idx} className="hover:bg-gray-50 dark:hover:bg-gray-800/40 text-gray-900 dark:text-gray-100">
+                              <td className="px-4 py-3.5 font-bold">{nil.subject}</td>
+                              <td className="px-4 py-3.5 font-mono">{nil.quizScore}</td>
+                              <td className="px-4 py-3.5 font-mono">{nil.assignmentScore}</td>
+                              <td className="px-4 py-3.5 font-mono">{nil.examScore}</td>
+                              <td className="px-4 py-3.5 font-bold font-mono text-right text-brand-orange">
+                                {nil.totalScore || Math.round((nil.quizScore + nil.assignmentScore + nil.examScore) / 3)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  {/* Right Side: GPA Metric & SVG Bar Chart */}
+                  <div className="p-5 rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 space-y-5">
+                    <div className="text-center">
+                      <span className="text-[10px] font-mono font-bold text-gray-400 uppercase tracking-widest block">Rata-Rata Nilai Akhir</span>
+                      <h4 className="text-4xl font-black text-brand-orange font-mono mt-1">
+                        {Math.round(activeUserNilais.reduce((acc, n) => acc + (n.totalScore || Math.round((n.quizScore + n.assignmentScore + n.examScore) / 3)), 0) / activeUserNilais.length)}
+                      </h4>
+                      <p className="text-[10px] text-gray-500 mt-1">
+                        {language === 'id' ? 'Status: Kompeten (Sangat Baik)' : 'Status: Competent & Excellent'}
+                      </p>
+                    </div>
+
+                    {/* Pure Responsive SVG bar chart */}
+                    <div className="space-y-2">
+                      <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block text-left">Grafik Performa Nilai</span>
+                      <div className="h-28 flex items-end justify-around gap-2 pt-4 bg-gray-50 dark:bg-gray-950 rounded-xl p-2.5 border border-gray-100 dark:border-gray-900">
+                        {activeUserNilais.map((nil, i) => {
+                          const val = nil.totalScore || 80;
+                          const heightPct = `${val}%`;
+                          return (
+                            <div key={i} className="flex flex-col items-center flex-1 h-full justify-end">
+                              <span className="text-[9px] font-mono font-bold text-gray-500 mb-1">{val}</span>
+                              <div 
+                                style={{ height: heightPct }} 
+                                className="w-full bg-gradient-to-t from-brand-orange to-amber-500 rounded-t-md hover:brightness-110 transition-all duration-300"
+                              />
+                              <span className="text-[8px] font-mono text-gray-400 truncate w-full text-center mt-1.5">{nil.subject.split(' ')[0]}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 4: KUIS INTERAKTIF */}
+          {studentTab === 'kuis' && (
+            <div className="space-y-6 animate-fadeIn text-left">
+              {/* Category selector */}
+              <div className="p-5 rounded-2xl border border-gray-200/60 dark:border-gray-800 bg-white dark:bg-gray-900 text-left space-y-4">
+                <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-2 pb-3 border-b border-gray-150 dark:border-gray-850">
+                  <div className="space-y-1">
+                    <h3 className="text-sm font-black text-gray-900 dark:text-white uppercase tracking-tight">
+                      {language === 'id' ? 'Evaluasi Mandiri Keahlian Otomotif' : 'Automotive Skill Diagnostic Quizzes'}
+                    </h3>
+                    <p className="text-[11px] text-gray-500">
+                      {language === 'id' 
+                        ? 'Kerjakan kuis dengan nilai sempurna untuk mengklaim medali kompetensi!'
+                        : 'Answer perfectly to earn specialized micro-credential badges.'
+                      }
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {TKR_SUBJECTS.map((sub) => (
+                    <button
+                      key={sub.id}
+                      onClick={() => setQuizSubjectId(sub.id)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                        quizSubjectId === sub.id
+                          ? 'bg-brand-orange/15 text-brand-orange border border-brand-orange/30'
+                          : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300'
+                      }`}
+                    >
+                      {sub.id.toUpperCase()} • {language === 'id' ? sub.titleId.split(' ')[0] : sub.titleEn.split(' ')[0]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Active Quiz Card */}
+              <div className="p-6 rounded-3xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm text-left space-y-6">
+                <div>
+                  <h4 className="text-base font-black text-gray-900 dark:text-white font-sans uppercase">
+                    📝 {language === 'id' ? currentSubject.titleId : currentSubject.titleEn}
+                  </h4>
+                  <p className="text-xs text-gray-500 mt-1">
+                    {language === 'id' ? currentSubject.descriptionId : currentSubject.descriptionEn}
+                  </p>
+                </div>
+
+                {/* Questions render */}
+                <div className="space-y-6 divide-y divide-gray-100 dark:divide-gray-850">
+                  {currentSubject.quizQuestions.map((q, qIdx) => (
+                    <div key={q.id} className={`space-y-3 ${qIdx > 0 ? 'pt-6' : ''}`}>
+                      <h5 className="text-xs font-bold text-gray-900 dark:text-white flex items-start gap-2">
+                        <span className="font-mono bg-gray-100 dark:bg-gray-800 px-2 py-0.5 rounded-md">{qIdx + 1}</span>
+                        <span>{language === 'id' ? q.questionId : q.questionEn}</span>
+                      </h5>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pl-0 sm:pl-7">
+                        {(language === 'id' ? q.optionsId : q.optionsEn).map((opt, optIdx) => {
+                          const isSelected = quizAnswers[q.id] === optIdx;
+                          const isCorrect = optIdx === q.correctAnswerIndex;
+                          
+                          let btnClass = "p-3 rounded-xl border text-xs text-left font-medium transition-all cursor-pointer ";
+                          
+                          if (quizSubmitted) {
+                            if (isCorrect) {
+                              btnClass += "bg-green-500/10 border-green-500 text-green-600 dark:text-green-400";
+                            } else if (isSelected) {
+                              btnClass += "bg-red-500/10 border-red-500 text-red-600 dark:text-red-400";
+                            } else {
+                              btnClass += "border-gray-200 dark:border-gray-800 opacity-60";
+                            }
+                          } else {
+                            if (isSelected) {
+                              btnClass += "border-brand-orange bg-brand-orange/5 text-brand-orange ring-1 ring-brand-orange";
+                            } else {
+                              btnClass += "border-gray-200 dark:border-gray-800 hover:border-brand-orange/50 hover:bg-gray-50/50 dark:hover:bg-gray-950/20";
+                            }
+                          }
+
+                          return (
+                            <button
+                              key={optIdx}
+                              type="button"
+                              onClick={() => selectOption(q.id, optIdx)}
+                              className={btnClass}
+                              disabled={quizSubmitted}
+                            >
+                              <div className="flex items-center gap-2">
+                                <span className="w-5 h-5 rounded-full border border-gray-300 dark:border-gray-700 font-mono text-[10px] flex items-center justify-center shrink-0">
+                                  {String.fromCharCode(65 + optIdx)}
+                                </span>
+                                <span className="leading-snug">{opt}</span>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Score panel / submit button */}
+                <div className="pt-6 border-t border-gray-150 dark:border-gray-850 flex flex-col sm:flex-row items-center justify-between gap-4">
+                  {!quizSubmitted ? (
+                    <>
+                      <span className="text-[11px] text-gray-500">
+                        {language === 'id' 
+                          ? `Jawab ${currentSubject.quizQuestions.length} pertanyaan di atas dengan teliti.`
+                          : `Make sure to verify all answers before pressing submit.`
+                        }
+                      </span>
+                      <button
+                        onClick={handleQuizSubmit}
+                        disabled={Object.keys(quizAnswers).length < currentSubject.quizQuestions.length}
+                        className="px-6 py-2.5 bg-brand-orange hover:bg-brand-orange/90 disabled:opacity-50 text-white font-bold text-xs rounded-xl shadow-md transition-all cursor-pointer"
+                      >
+                        {language === 'id' ? 'Kirim Jawaban Kuis' : 'Submit My Quiz'}
+                      </button>
+                    </>
+                  ) : (
+                    <div className="w-full flex flex-col sm:flex-row items-center justify-between gap-4 p-4 rounded-2xl bg-gray-55/40 dark:bg-gray-950/30 border border-gray-150 dark:border-gray-850">
+                      <div className="space-y-1 text-center sm:text-left">
+                        <span className="text-[10px] font-mono font-bold uppercase text-brand-orange">Skor Evaluasi</span>
+                        <h5 className="text-base font-black text-gray-900 dark:text-white">
+                          {language === 'id' ? 'Hasil:' : 'Result:'} <span className="text-xl font-mono text-brand-orange">{quizScore}%</span> (
+                          {quizScore === 100 ? (language === 'id' ? 'Lulus Sempurna!' : 'Perfect Grade!') : (language === 'id' ? 'Coba lagi untuk nilai 100%' : 'Keep studying for 100%')}
+                          )
+                        </h5>
+                      </div>
+                      <button
+                        onClick={() => {
+                          setQuizAnswers({});
+                          setQuizSubmitted(false);
+                          setQuizScore(null);
+                        }}
+                        className="px-5 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-750 text-gray-700 dark:text-gray-300 font-bold text-xs rounded-xl transition-all cursor-pointer"
+                      >
+                        {language === 'id' ? 'Ulangi Kuis' : 'Retry Quiz'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 5: KEHADIRAN */}
+          {studentTab === 'kehadiran' && (
+            <div className="space-y-6 animate-fadeIn text-left">
+              <div>
+                <h3 className="text-base font-black text-gray-900 dark:text-white font-sans uppercase tracking-tight">
+                  {language === 'id' ? 'Rekap Kehadiran & Jurnal Presensi' : 'Your Attendance Logbook'}
+                </h3>
+                <p className="text-xs text-gray-500">
+                  {language === 'id' 
+                    ? 'Pantau kehadiran kumulatif Anda di kelas teori maupun praktikum bengkel.'
+                    : 'Track your punctuality and attendance records for classroom lectures and mechanics laboratories.'
+                  }
+                </p>
+              </div>
+
+              {activeUserKehadirans.length === 0 ? (
+                <div className="py-12 border border-dashed border-gray-200 dark:border-gray-800 rounded-2xl text-center text-gray-500">
+                  <Inbox className="w-10 h-10 mx-auto mb-2 text-gray-300" />
+                  <p className="text-xs">{language === 'id' ? 'Belum ada data kehadiran terdaftar!' : 'No attendance logbook logged!'}</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+                  
+                  {/* Attendance Log Table */}
+                  <div className="lg:col-span-2 overflow-x-auto rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900">
+                    <table className="w-full text-xs text-left text-gray-500">
+                      <thead className="text-[10px] text-gray-700 uppercase bg-gray-50 dark:bg-gray-950 dark:text-gray-400">
+                        <tr>
+                          <th className="px-4 py-3">Tanggal / Date</th>
+                          <th className="px-4 py-3">Status</th>
+                          <th className="px-4 py-3">Keterangan / Notes</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-150 dark:divide-gray-800">
+                        {activeUserKehadirans.map((log, idx) => (
+                          <tr key={idx} className="hover:bg-gray-50 dark:hover:bg-gray-800/40 text-gray-900 dark:text-gray-100">
+                            <td className="px-4 py-3.5 font-bold font-mono">{log.date}</td>
+                            <td className="px-4 py-3.5">
+                              <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full ${
+                                log.status === 'Hadir'
+                                  ? 'bg-green-100 text-green-700 dark:bg-green-950/20 dark:text-green-400'
+                                  : log.status === 'Sakit' || log.status === 'Izin'
+                                  ? 'bg-blue-100 text-blue-700 dark:bg-blue-950/20 dark:text-blue-400'
+                                  : 'bg-red-100 text-red-700 dark:bg-red-950/20 dark:text-red-400'
+                              }`}>
+                                {log.status}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3.5 text-gray-500 dark:text-gray-400">{log.notes || '-'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Circle Stats widget */}
+                  <div className="p-5 rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-center space-y-4">
+                    <span className="text-[10px] font-mono font-bold text-gray-400 uppercase tracking-widest block">Persentase Kehadiran</span>
+                    
+                    {/* SVG circular gauge */}
+                    <div className="relative flex items-center justify-center w-36 h-36 mx-auto">
+                      <svg className="w-full h-full transform -rotate-90" viewBox="0 0 100 100">
+                        {/* Background track circle */}
+                        <circle cx="50" cy="50" r="40" stroke="currentColor" strokeWidth="8" fill="transparent" className="text-gray-100 dark:text-gray-800" />
+                        {/* Active ring circle */}
+                        <circle 
+                          cx="50" 
+                          cy="50" 
+                          r="40" 
+                          stroke="currentColor" 
+                          strokeWidth="8" 
+                          fill="transparent" 
+                          strokeDasharray={251.2}
+                          strokeDashoffset={251.2 - (251.2 * attendanceRate) / 100}
+                          className="text-brand-orange transition-all duration-1000" 
+                        />
+                      </svg>
+                      <div className="absolute text-center">
+                        <span className="text-2xl font-black text-gray-900 dark:text-white font-mono">{attendanceRate}%</span>
+                        <p className="text-[8px] text-gray-400 font-bold uppercase mt-0.5">TERCATAT</p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-xs pt-2">
+                      <div className="bg-gray-50 dark:bg-gray-950 p-2.5 rounded-xl border border-gray-100 dark:border-gray-900">
+                        <span className="text-[9px] text-gray-400 block font-bold uppercase">Hadir</span>
+                        <strong className="text-base font-mono text-gray-900 dark:text-white">{activeUserKehadirans.filter(k => k.status === 'Hadir').length} Hari</strong>
+                      </div>
+                      <div className="bg-gray-50 dark:bg-gray-950 p-2.5 rounded-xl border border-gray-100 dark:border-gray-900">
+                        <span className="text-[9px] text-gray-400 block font-bold uppercase">Izin/Sakit</span>
+                        <strong className="text-base font-mono text-gray-900 dark:text-white">{activeUserKehadirans.filter(k => k.status === 'Izin' || k.status === 'Sakit').length} Hari</strong>
+                      </div>
+                    </div>
+                  </div>
+
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 6: PROFIL DAN AKUN SAYA */}
+          {studentTab === 'profil' && (
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 animate-fadeIn text-left items-start">
+              
+              {/* Profile Details Card */}
+              <div className="lg:col-span-2 p-6 rounded-3xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 space-y-6">
+                <div>
+                  <h3 className="text-sm font-black text-gray-900 dark:text-white uppercase tracking-tight">
+                    {language === 'id' ? 'Detail Akun Siswa' : 'Account Roster Record'}
+                  </h3>
+                  <p className="text-xs text-gray-500">
+                    {language === 'id' ? 'Informasi resmi kesiswaan Anda terdaftar.' : 'Official student credentials in SMK Amal Bakti registry.'}
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                  <div className="p-3 bg-gray-50 dark:bg-gray-950 rounded-xl border border-gray-100 dark:border-gray-900 space-y-1">
+                    <span className="text-[9px] text-gray-400 font-bold uppercase">Nama Lengkap</span>
+                    <p className="font-bold text-gray-900 dark:text-white">{studentUser.fullName}</p>
+                  </div>
+                  <div className="p-3 bg-gray-50 dark:bg-gray-950 rounded-xl border border-gray-100 dark:border-gray-900 space-y-1">
+                    <span className="text-[9px] text-gray-400 font-bold uppercase">Kelas TKR</span>
+                    <p className="font-bold text-gray-900 dark:text-white">{studentUser.className}</p>
+                  </div>
+                  <div className="p-3 bg-gray-50 dark:bg-gray-950 rounded-xl border border-gray-100 dark:border-gray-900 space-y-1">
+                    <span className="text-[9px] text-gray-400 font-bold uppercase">Username Login</span>
+                    <p className="font-mono font-bold text-gray-900 dark:text-white">{studentUser.username}</p>
+                  </div>
+                  <div className="p-3 bg-gray-50 dark:bg-gray-950 rounded-xl border border-gray-100 dark:border-gray-900 space-y-1">
+                    <span className="text-[9px] text-gray-400 font-bold uppercase">Perolehan Poin</span>
+                    <p className="font-mono font-bold text-gray-900 dark:text-white">{studentUser.points} XP</p>
+                  </div>
+                </div>
+
+                {/* Change Password Panel */}
+                <form onSubmit={handleChangePassword} className="border-t border-gray-100 dark:border-gray-850 pt-5 space-y-4">
+                  <div>
+                    <h4 className="text-xs font-black text-gray-900 dark:text-white uppercase tracking-tight flex items-center gap-1.5">
+                      <Key className="w-4 h-4 text-brand-orange" />
+                      {language === 'id' ? 'Perbarui Kata Sandi Akun' : 'Update Access Password'}
+                    </h4>
+                    <p className="text-[10px] text-gray-400 mt-1">
+                      {language === 'id'
+                        ? 'Ganti kata sandi Anda. Perubahan akan disinkronisasikan ke Google Sheets database.'
+                        : 'Change your login credentials securely. This updates your row entry in the Google Sheet database.'
+                      }
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-[10px] text-gray-400 font-bold uppercase">{language === 'id' ? 'Sandi Lama' : 'Old Password'}</label>
+                      <input
+                        type="password"
+                        required
+                        value={oldPassword}
+                        onChange={(e) => setOldPassword(e.target.value)}
+                        placeholder="••••••••"
+                        className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-gray-800 bg-white dark:bg-gray-950 text-gray-900 dark:text-white"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] text-gray-400 font-bold uppercase">{language === 'id' ? 'Sandi Baru' : 'New Password'}</label>
+                      <input
+                        type="password"
+                        required
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        placeholder="••••••••"
+                        className="w-full px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-gray-800 bg-white dark:bg-gray-950 text-gray-900 dark:text-white"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isChangingPass || !oldPassword || !newPassword}
+                    className="px-4 py-2 bg-brand-orange hover:bg-brand-orange/95 disabled:opacity-50 text-white font-bold text-xs rounded-xl cursor-pointer"
+                  >
+                    {isChangingPass ? 'Updating...' : (language === 'id' ? 'Simpan Sandi Baru' : 'Save New Password')}
+                  </button>
+                </form>
+              </div>
+
+              {/* Achievements Sidebar */}
+              <div className="p-6 rounded-3xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-left space-y-4">
+                <h4 className="text-xs font-black uppercase text-gray-900 dark:text-white tracking-wider flex items-center gap-1.5 border-b border-gray-100 dark:border-gray-850 pb-2.5">
+                  <Trophy className="w-4 h-4 text-brand-orange" />
+                  {language === 'id' ? 'Lencana Kompetensi' : 'Competency Badges'}
+                </h4>
+
+                <div className="space-y-3">
+                  <p className="text-[11px] text-gray-500 leading-relaxed">
+                    {language === 'id'
+                      ? 'Lencana yang terbuka dari keberhasilan ujian kuis di bengkel.'
+                      : 'These micro-credentials unlock as you score 100% on theory & maintenance quizzes.'
+                    }
+                  </p>
+
+                  <div className="flex flex-col gap-2">
+                    {[
+                      { icon: '🚀', title: 'Pioneer TKR', unlocked: true, desc: 'Memulai petualangan belajar otomotif.' },
+                      { icon: '🔧', title: 'Engine Maestro', unlocked: studentUser.points >= 300, desc: 'Ujian PMKR (Mesin) Sempurna.' },
+                      { icon: '🛑', title: 'Chassis General', unlocked: studentUser.points >= 400, desc: 'Ujian PSTKR (Sasis) Sempurna.' },
+                      { icon: '⚡', title: 'Circuit Wizard', unlocked: studentUser.points >= 500, desc: 'Ujian PKKR (Kelistrikan) Sempurna.' },
+                    ].map((bdg, bIdx) => (
+                      <div 
+                        key={bIdx} 
+                        className={`p-3 rounded-xl border flex items-center gap-3 transition-all ${
+                          bdg.unlocked 
+                            ? 'border-green-100 bg-green-50/20 dark:border-green-950/20 dark:bg-green-950/10' 
+                            : 'border-gray-150 bg-gray-50/50 dark:border-gray-850 dark:bg-gray-950/20 opacity-50'
+                        }`}
+                      >
+                        <span className="text-xl shrink-0">{bdg.icon}</span>
+                        <div>
+                          <h5 className="text-[11px] font-bold text-gray-900 dark:text-white leading-tight">
+                            {bdg.title}
+                          </h5>
+                          <p className="text-[9px] text-gray-500 leading-none mt-0.5">{bdg.desc}</p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+            </div>
+          )}
+
+        </div>
+
+      </div>
+    </div>
+  );
+}

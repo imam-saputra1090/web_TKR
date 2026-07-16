@@ -1,0 +1,1054 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useEffect } from 'react';
+import { 
+  PlusCircle, Check, X, Bell, LayoutDashboard, FileSpreadsheet, 
+  Settings, Users, ShieldAlert, Sparkles, Image, CheckCircle2, UserPlus,
+  RefreshCw, FileText, ChevronRight, LogIn, LogOut, CheckCircle, AlertTriangle
+} from 'lucide-react';
+import { OnlineRegistration, StudentActivity, Language } from '../types';
+import { DICTIONARY } from '../data/mockData';
+import { 
+  listSpreadsheets, 
+  createSpreadsheet, 
+  getSpreadsheetValues, 
+  writeSpreadsheetValues, 
+  setupRegistrationSheet,
+  GoogleSheetFile 
+} from '../lib/googleSheets';
+
+interface AdminDashboardProps {
+  language: Language;
+  registrations: OnlineRegistration[];
+  setRegistrations: React.Dispatch<React.SetStateAction<OnlineRegistration[]>>;
+  onApproveRegistration: (id: string) => void;
+  onRejectRegistration: (id: string) => void;
+  onAddActivity: (activity: Omit<StudentActivity, 'id' | 'likes'>) => void;
+  onBroadcastNotif: (titleId: string, titleEn: string, msgId: string, msgEn: string) => void;
+  googleUser: any;
+  googleToken: string | null;
+  onGoogleSignIn: () => Promise<void>;
+  onGoogleSignOut: () => Promise<void>;
+  addNotification: (titleId: string, titleEn: string, msgId: string, msgEn: string, type?: 'info' | 'warning' | 'achievement') => void;
+  onLogoutAdmin: () => void;
+}
+
+export default function AdminDashboard({
+  language,
+  registrations,
+  setRegistrations,
+  onApproveRegistration,
+  onRejectRegistration,
+  onAddActivity,
+  onBroadcastNotif,
+  googleUser,
+  googleToken,
+  onGoogleSignIn,
+  onGoogleSignOut,
+  addNotification,
+  onLogoutAdmin
+}: AdminDashboardProps) {
+  const dict = DICTIONARY[language];
+
+  // Tab state inside admin
+  const [adminTab, setAdminTab] = useState<'admission' | 'activities' | 'notifications' | 'google-sheets'>('admission');
+
+  // Google Sheets integration state
+  const [spreadsheets, setSpreadsheets] = useState<GoogleSheetFile[]>([]);
+  const [selectedSpreadsheetId, setSelectedSpreadsheetId] = useState<string>(() => {
+    return localStorage.getItem('tkr_selected_sheet_id') || '';
+  });
+  const [newSpreadsheetTitle, setNewSpreadsheetTitle] = useState<string>('');
+  const [isLoadingSpreadsheets, setIsLoadingSpreadsheets] = useState<boolean>(false);
+  const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [syncLog, setSyncLog] = useState<string[]>([]);
+  const [autoSyncEnabled, setAutoSyncEnabled] = useState<boolean>(() => {
+    return localStorage.getItem('tkr_auto_sync_sheets') === 'true';
+  });
+
+  // Log sync actions helper
+  const addSyncLog = (message: string) => {
+    const timestamp = new Date().toLocaleTimeString();
+    setSyncLog(prev => [`[${timestamp}] ${message}`, ...prev.slice(0, 49)]);
+  };
+
+  // Fetch spreadsheets list
+  const fetchSpreadsheetsList = async (token: string) => {
+    setIsLoadingSpreadsheets(true);
+    try {
+      const list = await listSpreadsheets(token);
+      setSpreadsheets(list);
+      addSyncLog(`Found ${list.length} spreadsheets in Google Drive.`);
+      
+      // If there was a saved sheet ID but it's not in the list, we still keep it or fallback
+      if (list.length > 0 && !selectedSpreadsheetId) {
+        setSelectedSpreadsheetId(list[0].id);
+        localStorage.setItem('tkr_selected_sheet_id', list[0].id);
+      }
+    } catch (err: any) {
+      console.error(err);
+      addSyncLog(`Error loading spreadsheets: ${err.message || err}`);
+    } finally {
+      setIsLoadingSpreadsheets(false);
+    }
+  };
+
+  // Fetch list automatically when tab is opened and token is available
+  useEffect(() => {
+    if (adminTab === 'google-sheets' && googleToken) {
+      fetchSpreadsheetsList(googleToken);
+    }
+  }, [adminTab, googleToken]);
+
+  // Keep LocalStorage in sync
+  useEffect(() => {
+    localStorage.setItem('tkr_selected_sheet_id', selectedSpreadsheetId);
+  }, [selectedSpreadsheetId]);
+
+  useEffect(() => {
+    localStorage.setItem('tkr_auto_sync_sheets', String(autoSyncEnabled));
+  }, [autoSyncEnabled]);
+
+  // Create new spreadsheet and prepare headers
+  const handleCreateNewSheet = async () => {
+    if (!googleToken) return;
+    const title = newSpreadsheetTitle.trim() || `TKR SMK Amal Bakti PPDB Database - ${new Date().getFullYear()}`;
+    setIsSyncing(true);
+    addSyncLog(`Creating new spreadsheet: "${title}"...`);
+    try {
+      const sheet = await createSpreadsheet(googleToken, title);
+      addSyncLog(`Spreadsheet created successfully! ID: ${sheet.id}`);
+      
+      // Format headers
+      addSyncLog(`Initializing headers and columns structure...`);
+      await setupRegistrationSheet(googleToken, sheet.id);
+      addSyncLog(`Headers formatted successfully!`);
+      
+      // Refresh list
+      const updatedList = await listSpreadsheets(googleToken);
+      setSpreadsheets(updatedList);
+      setSelectedSpreadsheetId(sheet.id);
+      setNewSpreadsheetTitle('');
+      
+      addNotification(
+        'Spreadsheet Baru Dibuat!',
+        'New Spreadsheet Created!',
+        `Spreadsheet "${title}" berhasil dibuat di Google Drive Anda.`,
+        `Spreadsheet "${title}" has been successfully created in Google Drive.`,
+        'achievement'
+      );
+    } catch (err: any) {
+      console.error(err);
+      addSyncLog(`Failed to create spreadsheet: ${err.message || err}`);
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  // Export registrations to Google Sheets
+  const handleExportToSheets = async (bypassConfirmation = false) => {
+    if (!googleToken || !selectedSpreadsheetId) return;
+    
+    if (!bypassConfirmation) {
+      const confirmed = window.confirm(
+        language === 'id' 
+          ? `Apakah Anda yakin ingin mengekspor ${registrations.length} data calon siswa ke Google Sheets? Tindakan ini akan menimpa data yang ada di spreadsheet.`
+          : `Are you sure you want to export ${registrations.length} candidates to Google Sheets? This will overwrite the spreadsheet's active data.`
+      );
+      if (!confirmed) return;
+    }
+
+    setIsSyncing(true);
+    addSyncLog(`Exporting registrations database to spreadsheet...`);
+    try {
+      // 1. Set headers
+      const dataRows = [
+        ["ID", "Full Name", "NISN", "Email", "Phone", "Origin School", "Address", "Parent Name", "Focus", "Status", "Registered At"],
+        ...registrations.map(reg => [
+          reg.id,
+          reg.fullName,
+          reg.nisn,
+          reg.email,
+          reg.phone,
+          reg.originSchool,
+          reg.address,
+          reg.parentName,
+          reg.tkrFocus,
+          reg.status,
+          reg.registeredAt
+        ])
+      ];
+
+      await writeSpreadsheetValues(googleToken, selectedSpreadsheetId, "Sheet1!A1:K" + (registrations.length + 1), dataRows);
+      addSyncLog(`Successfully exported ${registrations.length} records to Google Sheets.`);
+      
+      if (!bypassConfirmation) {
+        addNotification(
+          'Ekspor Google Sheets Sukses!',
+          'Google Sheets Export Success!',
+          `${registrations.length} data pendaftar berhasil disinkronisasikan ke spreadsheet.`,
+          `${registrations.length} applicant records have been synchronized to your spreadsheet.`,
+          'info'
+        );
+      }
+    } catch (err: any) {
+      console.error(err);
+      addSyncLog(`Failed to export: ${err.message || err}`);
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  // Import registrations from Google Sheets
+  const handleImportFromSheets = async () => {
+    if (!googleToken || !selectedSpreadsheetId) return;
+    
+    const confirmed = window.confirm(
+      language === 'id' 
+        ? 'Apakah Anda yakin ingin mengimpor data pendaftar dari Google Sheets? Ini akan menggabungkan atau menimpa database pendaftaran lokal Anda.'
+        : 'Are you sure you want to import data from Google Sheets? This will merge/overwrite your local registration database.'
+    );
+    if (!confirmed) return;
+
+    setIsSyncing(true);
+    addSyncLog(`Fetching values from Google Sheets...`);
+    try {
+      // Fetch headers and values (up to 500 rows)
+      const rows = await getSpreadsheetValues(googleToken, selectedSpreadsheetId, "Sheet1!A2:K500");
+      if (!rows || rows.length === 0) {
+        addSyncLog(`No data rows found in spreadsheet. Ensure Sheet1 exists with headers on row 1.`);
+        alert(language === 'id' ? 'Tidak ada baris data ditemukan di spreadsheet!' : 'No data rows found in the spreadsheet!');
+        return;
+      }
+
+      addSyncLog(`Parsing ${rows.length} rows of data...`);
+      const importedRegistrations: OnlineRegistration[] = rows.map((row, idx) => {
+        return {
+          id: row[0] || `reg-imported-${Date.now()}-${idx}`,
+          fullName: row[1] || 'Unknown',
+          nisn: row[2] || '0000000000',
+          email: row[3] || '',
+          phone: row[4] || '',
+          originSchool: row[5] || '',
+          address: row[6] || '',
+          parentName: row[7] || '',
+          tkrFocus: (row[8] as any) || 'mesin',
+          status: (row[9] as any) || 'Pending',
+          registeredAt: row[10] || new Date().toISOString().split('T')[0]
+        };
+      });
+
+      // Update parent state
+      setRegistrations(importedRegistrations);
+      addSyncLog(`Successfully imported ${importedRegistrations.length} registrations to local database.`);
+      
+      addNotification(
+        'Impor Google Sheets Sukses!',
+        'Google Sheets Import Success!',
+        `${importedRegistrations.length} calon pendaftar berhasil diimpor dari spreadsheet Google Anda.`,
+        `${importedRegistrations.length} candidates successfully imported from your Google spreadsheet.`,
+        'achievement'
+      );
+    } catch (err: any) {
+      console.error(err);
+      addSyncLog(`Failed to import: ${err.message || err}`);
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  // Background Auto-Sync logic when registrations change
+  useEffect(() => {
+    if (autoSyncEnabled && googleToken && selectedSpreadsheetId && registrations.length > 0) {
+      const delaySync = setTimeout(() => {
+        handleExportToSheets(true);
+      }, 1000); // Debounce sync by 1 second
+      return () => clearTimeout(delaySync);
+    }
+  }, [registrations, autoSyncEnabled, googleToken, selectedSpreadsheetId]);
+
+  // Form states for creating new Activity
+  const [newActTitleId, setNewActTitleId] = useState('');
+  const [newActTitleEn, setNewActTitleEn] = useState('');
+  const [newActDescId, setNewActDescId] = useState('');
+  const [newActDescEn, setNewActDescEn] = useState('');
+  const [newActCategory, setNewActCategory] = useState<'kegiatan' | 'prestasi' | 'workshop'>('workshop');
+  const [newActImage, setNewActImage] = useState('https://images.unsplash.com/photo-1542282088-fe8426682b8f?auto=format&fit=crop&w=800&q=80');
+  const [actSubmitted, setActSubmitted] = useState(false);
+
+  // Form states for custom notification
+  const [notifTitleId, setNotifTitleId] = useState('');
+  const [notifTitleEn, setNotifTitleEn] = useState('');
+  const [notifMsgId, setNotifMsgId] = useState('');
+  const [notifMsgEn, setNotifMsgEn] = useState('');
+  const [notifSubmitted, setNotifSubmitted] = useState(false);
+
+  const handleAddActivitySubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newActTitleId || !newActDescId) return;
+
+    onAddActivity({
+      titleId: newActTitleId,
+      titleEn: newActTitleEn || newActTitleId,
+      descriptionId: newActDescId,
+      descriptionEn: newActDescEn || newActDescId,
+      date: new Date().toISOString().split('T')[0],
+      category: newActCategory,
+      imageUrl: newActImage
+    });
+
+    setActSubmitted(true);
+    // clear fields
+    setNewActTitleId('');
+    setNewActTitleEn('');
+    setNewActDescId('');
+    setNewActDescEn('');
+    
+    setTimeout(() => setActSubmitted(false), 3000);
+  };
+
+  const handleBroadcastSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!notifTitleId || !notifMsgId) return;
+
+    onBroadcastNotif(
+      notifTitleId,
+      notifTitleEn || notifTitleId,
+      notifMsgId,
+      notifMsgEn || notifMsgId
+    );
+
+    setNotifSubmitted(true);
+    setNotifTitleId('');
+    setNotifTitleEn('');
+    setNotifMsgId('');
+    setNotifMsgEn('');
+
+    setTimeout(() => setNotifSubmitted(false), 3000);
+  };
+
+  // KPIs
+  const totalReg = registrations.length;
+  const pendingReg = registrations.filter(r => r.status === 'Pending').length;
+  const approvedReg = registrations.filter(r => r.status === 'Approved').length;
+
+  return (
+    <div className="py-12 bg-white dark:bg-gray-950 min-h-screen transition-colors duration-300">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        
+        {/* Admin Header with security warning */}
+        <div className="flex flex-col md:flex-row md:items-center justify-between border-b border-gray-150 dark:border-gray-800 pb-6 mb-8 gap-4">
+          <div className="text-left">
+            <h2 className="text-2xl sm:text-3xl font-black font-sans text-gray-900 dark:text-white flex items-center gap-2">
+              <LayoutDashboard className="w-6 h-6 text-brand-orange animate-pulse-glow" />
+              {dict.adminPanel}
+            </h2>
+            <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+              {language === 'id' 
+                ? 'Kelola pendaftaran siswa baru, update portal berita kegiatan sekolah, dan kirim pengumuman push instan.'
+                : 'Manage student admissions, update academic activity blogs, and broadcast instant push notifications.'
+              }
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 self-start md:self-center">
+            <div className="px-3.5 py-1.5 rounded-xl bg-brand-orange/10 border border-brand-orange/30 text-brand-orange font-mono text-[10px] font-bold flex items-center gap-1.5">
+              <ShieldAlert className="w-4 h-4 animate-bounce" />
+              <span>AUTHORITY LEVEL: TKR ADM</span>
+            </div>
+            <button
+              onClick={onLogoutAdmin}
+              className="px-3 py-1.5 bg-gray-150 hover:bg-gray-200 dark:bg-gray-900 dark:hover:bg-gray-850 text-gray-700 dark:text-gray-300 font-bold text-[10px] rounded-xl flex items-center gap-1 cursor-pointer transition-colors"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>{language === 'id' ? 'Keluar Admin' : 'Admin Logout'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Quick Admin Overview KPI Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-8">
+          <div className="p-5 rounded-2xl border border-gray-200 dark:border-gray-800 bg-gray-55/40 dark:bg-gray-900/40 text-left">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-mono font-bold text-gray-400 uppercase">
+                {language === 'id' ? 'Total Pendaftar PPDB' : 'Total Admissions'}
+              </span>
+              <Users className="w-4 h-4 text-brand-blue" />
+            </div>
+            <p className="text-2xl font-black font-mono text-gray-950 dark:text-white mt-1">
+              {totalReg}
+            </p>
+          </div>
+
+          <div className="p-5 rounded-2xl border border-gray-200 dark:border-gray-800 bg-gray-55/40 dark:bg-gray-900/40 text-left">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-mono font-bold text-gray-400 uppercase">
+                {language === 'id' ? 'Menunggu Review berkas' : 'Pending Review'}
+              </span>
+              <Settings className="w-4 h-4 text-brand-orange animate-spin" style={{ animationDuration: '8s' }} />
+            </div>
+            <p className="text-2xl font-black font-mono text-brand-orange mt-1">
+              {pendingReg}
+            </p>
+          </div>
+
+          <div className="p-5 rounded-2xl border border-gray-200 dark:border-gray-800 bg-gray-55/40 dark:bg-gray-900/40 text-left">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-mono font-bold text-gray-400 uppercase">
+                {language === 'id' ? 'Siswa TKR Disetujui' : 'Candidates Approved'}
+              </span>
+              <CheckCircle2 className="w-4 h-4 text-green-500" />
+            </div>
+            <p className="text-2xl font-black font-mono text-green-600 mt-1">
+              {approvedReg}
+            </p>
+          </div>
+        </div>
+
+        {/* Outer Tabs selector */}
+        <div className="flex border-b border-gray-200 dark:border-gray-800 mb-8 overflow-x-auto gap-2">
+          <button
+            onClick={() => setAdminTab('admission')}
+            className={`pb-3 text-xs font-bold uppercase tracking-wider transition-all border-b-2 px-4 cursor-pointer shrink-0 ${
+              adminTab === 'admission'
+                ? 'border-brand-blue text-brand-blue dark:text-neon-cyan'
+                : 'border-transparent text-gray-500 hover:text-brand-blue'
+            }`}
+          >
+            {dict.registrationManage}
+          </button>
+          <button
+            onClick={() => setAdminTab('activities')}
+            className={`pb-3 text-xs font-bold uppercase tracking-wider transition-all border-b-2 px-4 cursor-pointer shrink-0 ${
+              adminTab === 'activities'
+                ? 'border-brand-blue text-brand-blue dark:text-neon-cyan'
+                : 'border-transparent text-gray-500 hover:text-brand-blue'
+            }`}
+          >
+            {dict.activityManage}
+          </button>
+          <button
+            onClick={() => setAdminTab('notifications')}
+            className={`pb-3 text-xs font-bold uppercase tracking-wider transition-all border-b-2 px-4 cursor-pointer shrink-0 ${
+              adminTab === 'notifications'
+                ? 'border-brand-blue text-brand-blue dark:text-neon-cyan'
+                : 'border-transparent text-gray-500 hover:text-brand-blue'
+            }`}
+          >
+            Broadcast Notification
+          </button>
+          <button
+            onClick={() => setAdminTab('google-sheets')}
+            className={`pb-3 text-xs font-bold uppercase tracking-wider transition-all border-b-2 px-4 cursor-pointer shrink-0 ${
+              adminTab === 'google-sheets'
+                ? 'border-brand-blue text-brand-blue dark:text-neon-cyan'
+                : 'border-transparent text-gray-500 hover:text-brand-blue'
+            }`}
+          >
+            Google Sheets Sync
+          </button>
+        </div>
+
+        {/* TAB 1: ADMISSIONS MANAGEMENT PANEL */}
+        {adminTab === 'admission' && (
+          <div className="space-y-4 text-left">
+            <h3 className="text-sm font-bold text-gray-900 dark:text-white mb-4">
+              {language === 'id' ? 'Daftar Calon Siswa Terdaftar (Database PPDB)' : 'Registered Student Applications (PPDB Database)'}
+            </h3>
+
+            {registrations.length === 0 ? (
+              <div className="py-12 border border-dashed border-gray-200 dark:border-gray-800 rounded-2xl text-center text-gray-400">
+                {language === 'id' ? 'Tidak ada pendaftar baru.' : 'No registered applicants yet.'}
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-gray-50 dark:bg-gray-950 text-gray-500 dark:text-gray-400 text-[10px] font-mono uppercase tracking-wider border-b border-gray-200 dark:border-gray-800">
+                      <th className="p-4">Nama / NISN</th>
+                      <th className="p-4">Asal Sekolah</th>
+                      <th className="p-4">Fokus TKR</th>
+                      <th className="p-4">Tanggal Pendaftaran</th>
+                      <th className="p-4">Status</th>
+                      <th className="p-4 text-right">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100 dark:divide-gray-800 text-xs">
+                    {registrations.map((reg) => (
+                      <tr key={reg.id} className="hover:bg-gray-50/50 dark:hover:bg-gray-800/30">
+                        <td className="p-4">
+                          <div className="font-bold text-gray-900 dark:text-white">{reg.fullName}</div>
+                          <div className="text-[10px] font-mono text-gray-400">{reg.nisn}</div>
+                          <div className="text-[10px] text-gray-400 mt-0.5">{reg.phone}</div>
+                        </td>
+                        <td className="p-4 text-gray-600 dark:text-gray-300">{reg.originSchool}</td>
+                        <td className="p-4">
+                          <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase bg-brand-blue/10 text-brand-blue">
+                            {reg.tkrFocus}
+                          </span>
+                        </td>
+                        <td className="p-4 text-gray-400 font-mono text-[11px]">{reg.registeredAt}</td>
+                        <td className="p-4">
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                            reg.status === 'Approved'
+                              ? 'bg-green-100 text-green-800 dark:bg-green-950/50 dark:text-green-400'
+                              : reg.status === 'Rejected'
+                                ? 'bg-red-100 text-red-800 dark:bg-red-950/50 dark:text-red-400'
+                                : 'bg-yellow-100 text-yellow-800 dark:bg-yellow-950/50 dark:text-yellow-400'
+                          }`}>
+                            {reg.status}
+                          </span>
+                        </td>
+                        <td className="p-4 text-right">
+                          {reg.status === 'Pending' && (
+                            <div className="flex justify-end gap-1.5">
+                              <button
+                                onClick={() => onApproveRegistration(reg.id)}
+                                className="p-1.5 rounded-lg bg-green-50 text-green-600 hover:bg-green-500 hover:text-white transition-colors cursor-pointer"
+                                title="Approve"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                onClick={() => onRejectRegistration(reg.id)}
+                                className="p-1.5 rounded-lg bg-red-50 text-red-600 hover:bg-red-500 hover:text-white transition-colors cursor-pointer"
+                                title="Reject"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          )}
+                          {reg.status !== 'Pending' && (
+                            <span className="text-[10px] font-mono text-gray-400">Decision Finalized</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 2: ACTIVITIES / BLOG CONTENT CREATOR */}
+        {adminTab === 'activities' && (
+          <div className="max-w-2xl text-left bg-gray-50 dark:bg-gray-900 border border-gray-250 dark:border-gray-800 rounded-2xl p-6 shadow-sm">
+            <h3 className="text-sm font-bold text-gray-900 dark:text-white mb-4 flex items-center gap-1.5">
+              <PlusCircle className="w-5 h-5 text-brand-orange" />
+              {dict.addActivity}
+            </h3>
+
+            {actSubmitted && (
+              <div className="p-3 mb-4 rounded-lg border border-green-200 bg-green-500/10 text-green-700 dark:text-green-400 text-xs font-bold">
+                ✓ Kegiatan Berhasil Diunggah ke Landing Page Dinamis!
+              </div>
+            )}
+
+            <form onSubmit={handleAddActivitySubmit} className="space-y-4">
+              
+              {/* Category selector */}
+              <div className="space-y-1">
+                <label className="text-[10px] font-mono font-bold text-gray-400 uppercase">
+                  {language === 'id' ? 'Kategori Konten' : 'Content Category'}
+                </label>
+                <select
+                  value={newActCategory}
+                  onChange={(e) => setNewActCategory(e.target.value as any)}
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
+                >
+                  <option value="workshop">Workshop / Praktikum</option>
+                  <option value="prestasi">Prestasi / Kejuaraan</option>
+                  <option value="kegiatan">Kegiatan Sekolah</option>
+                </select>
+              </div>
+
+              {/* Title ID / EN */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1">
+                  <label className="text-[10px] font-mono font-bold text-gray-400 uppercase">
+                    Judul (Bahasa Indonesia)
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={newActTitleId}
+                    onChange={(e) => setNewActTitleId(e.target.value)}
+                    placeholder="e.g. Pembongkaran Mesin Mobil"
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-white focus:ring-2 focus:ring-brand-blue"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-mono font-bold text-gray-400 uppercase">
+                    Title (English translation)
+                  </label>
+                  <input
+                    type="text"
+                    value={newActTitleEn}
+                    onChange={(e) => setNewActTitleEn(e.target.value)}
+                    placeholder="e.g. Car Engine Overhaul"
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-white focus:ring-2 focus:ring-brand-blue"
+                  />
+                </div>
+              </div>
+
+              {/* Desc ID / EN */}
+              <div className="space-y-1">
+                <label className="text-[10px] font-mono font-bold text-gray-400 uppercase">
+                  Deskripsi / Kegiatan Lengkap (Bahasa Indonesia)
+                </label>
+                <textarea
+                  required
+                  rows={2}
+                  value={newActDescId}
+                  onChange={(e) => setNewActDescId(e.target.value)}
+                  placeholder="Ceritakan detail kegiatan atau medali kejuaraan yang diperoleh..."
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-white focus:ring-2 focus:ring-brand-blue"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[10px] font-mono font-bold text-gray-400 uppercase">
+                  Description / Details (English translation)
+                </label>
+                <textarea
+                  rows={2}
+                  value={newActDescEn}
+                  onChange={(e) => setNewActDescEn(e.target.value)}
+                  placeholder="Explain details of the educational event or championship won..."
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-white focus:ring-2 focus:ring-brand-blue"
+                />
+              </div>
+
+              {/* Image selector */}
+              <div className="space-y-1">
+                <label className="text-[10px] font-mono font-bold text-gray-400 uppercase">
+                  Unsplash Image URL
+                </label>
+                <input
+                  type="text"
+                  value={newActImage}
+                  onChange={(e) => setNewActImage(e.target.value)}
+                  placeholder="Paste direct Unsplash image link..."
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-white focus:ring-2 focus:ring-brand-blue"
+                />
+              </div>
+
+              <button
+                type="submit"
+                className="w-full py-2.5 rounded-lg bg-brand-orange hover:bg-neon-orange text-white font-bold text-xs uppercase tracking-wider cursor-pointer"
+              >
+                Upload to Frontpage
+              </button>
+            </form>
+          </div>
+        )}
+
+        {/* TAB 3: CUSTOM PUSH NOTIFICATIONS BROADCASTER */}
+        {adminTab === 'notifications' && (
+          <div className="max-w-2xl text-left bg-gray-50 dark:bg-gray-900 border border-gray-250 dark:border-gray-800 rounded-2xl p-6 shadow-sm">
+            <h3 className="text-sm font-bold text-gray-900 dark:text-white mb-4 flex items-center gap-1.5">
+              <Bell className="w-5 h-5 text-brand-blue animate-bounce" />
+              {dict.newNotif}
+            </h3>
+
+            {notifSubmitted && (
+              <div className="p-3 mb-4 rounded-lg border border-green-200 bg-green-500/10 text-green-700 dark:text-green-400 text-xs font-bold">
+                ✓ Notifikasi Push Berhasil Dikirim Secara Instan & Real-time!
+              </div>
+            )}
+
+            <form onSubmit={handleBroadcastSubmit} className="space-y-4">
+              
+              {/* Notif Title ID / EN */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1">
+                  <label className="text-[10px] font-mono font-bold text-gray-400 uppercase">
+                    Judul Pengumuman (Indonesian)
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={notifTitleId}
+                    onChange={(e) => setNotifTitleId(e.target.value)}
+                    placeholder="e.g. Uji Kompetensi TKR Besok!"
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-mono font-bold text-gray-400 uppercase">
+                    Announcement Title (English)
+                  </label>
+                  <input
+                    type="text"
+                    value={notifTitleEn}
+                    onChange={(e) => setNotifTitleEn(e.target.value)}
+                    placeholder="e.g. TKR Competency Assessment Tomorrow!"
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
+                  />
+                </div>
+              </div>
+
+              {/* Notif Message ID / EN */}
+              <div className="space-y-1">
+                <label className="text-[10px] font-mono font-bold text-gray-400 uppercase">
+                  Isi Pengumuman Lengkap (Indonesian)
+                </label>
+                <textarea
+                  required
+                  rows={3}
+                  value={notifMsgId}
+                  onChange={(e) => setNotifMsgId(e.target.value)}
+                  placeholder="Tuliskan detail pengumuman penting bagi siswa TKR..."
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[10px] font-mono font-bold text-gray-400 uppercase">
+                  Announcement Message Body (English)
+                </label>
+                <textarea
+                  rows={3}
+                  value={notifMsgEn}
+                  onChange={(e) => setNotifMsgEn(e.target.value)}
+                  placeholder="Provide essential details regarding this push update..."
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
+                />
+              </div>
+
+              <button
+                type="submit"
+                className="w-full py-2.5 rounded-lg bg-brand-blue hover:bg-brand-blue/90 text-white font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer"
+                id="btn-broadcast-submit"
+              >
+                <Bell className="w-4 h-4 animate-swing" />
+                Broadcast Push Update
+              </button>
+            </form>
+          </div>
+        )}
+
+        {/* TAB 4: GOOGLE SHEETS SYNC CONTROL */}
+        {adminTab === 'google-sheets' && (
+          <div className="space-y-6 text-left animate-fadeIn">
+            {/* Header info */}
+            <div className="p-6 rounded-2xl bg-gradient-to-br from-green-50 to-emerald-50 dark:from-emerald-950/20 dark:to-teal-950/20 border border-green-200/50 dark:border-emerald-900/50">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <div className="p-1.5 rounded-lg bg-green-600 text-white shadow-md">
+                      <FileSpreadsheet className="w-5 h-5" />
+                    </div>
+                    <h3 className="text-base font-black text-gray-900 dark:text-white font-sans">
+                      {language === 'id' ? 'Sinkronisasi Database Google Sheets' : 'Google Sheets Database Sync'}
+                    </h3>
+                  </div>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    {language === 'id' 
+                      ? 'Integrasikan portal pendaftaran PPDB TKR dengan spreadsheet Anda secara real-time.'
+                      : 'Connect your online student admissions directly to any spreadsheet on Google Drive.'
+                    }
+                  </p>
+                </div>
+
+                {/* Google Sign-in / Logged-in badge */}
+                <div>
+                  {!googleUser ? (
+                    <button
+                      onClick={onGoogleSignIn}
+                      className="inline-flex items-center gap-2 px-4 py-2 bg-white hover:bg-gray-50 text-gray-700 font-bold text-xs rounded-xl border border-gray-300 shadow-sm transition-all cursor-pointer hover:shadow-md"
+                      id="google-signin-btn"
+                    >
+                      {/* Standard Google "G" Icon */}
+                      <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
+                        <path fill="#EA4335" d="M12 5.04c1.54 0 2.92.53 4.01 1.57l3-3A11.96 11.96 0 0 0 12 0C7.35 0 3.32 2.76 1.45 6.77l3.65 2.83C6 6.81 8.77 5.04 12 5.04z" />
+                        <path fill="#4285F4" d="M23.49 12.27c0-.82-.07-1.61-.21-2.38H12v4.51h6.44a5.52 5.52 0 0 1-2.4 3.63l3.65 2.83c2.13-1.97 3.8-4.87 3.8-8.59z" />
+                        <path fill="#FBBC05" d="M5.1 14.6c-.24-.72-.38-1.49-.38-2.3s.14-1.58.38-2.3L1.45 7.17A11.97 11.97 0 0 0 0 12c0 1.76.38 3.44 1.45 4.83l3.65-2.23z" />
+                        <path fill="#34A853" d="M12 24c3.24 0 5.97-1.08 7.96-2.92l-3.65-2.83c-1.1.74-2.5 1.18-4.31 1.18-3.23 0-6-1.77-6.98-4.56L1.37 17.1C3.24 21.2 7.28 24 12 24z" />
+                      </svg>
+                      <span>{language === 'id' ? 'Hubungkan dengan Google' : 'Connect Google Account'}</span>
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-3 bg-white dark:bg-gray-900 px-3.5 py-1.5 rounded-xl border border-gray-200 dark:border-gray-800 shadow-sm">
+                      <img 
+                        src={googleUser.photoURL || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=100&q=80'} 
+                        alt="Google Avatar" 
+                        className="w-7 h-7 rounded-full border border-green-500 shrink-0" 
+                        referrerPolicy="no-referrer"
+                      />
+                      <div className="text-left shrink-0">
+                        <p className="text-[10px] font-bold text-gray-900 dark:text-white leading-none">
+                          {googleUser.displayName}
+                        </p>
+                        <p className="text-[9px] text-gray-500 font-mono leading-none mt-0.5">
+                          {googleUser.email}
+                        </p>
+                      </div>
+                      <button 
+                        onClick={onGoogleSignOut} 
+                        className="p-1 rounded-lg text-gray-400 hover:text-red-500 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
+                        title={language === 'id' ? 'Putus Hubungan' : 'Disconnect'}
+                      >
+                        <LogOut className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {!googleUser ? (
+              /* Unauthorized Placeholder State */
+              <div className="py-12 border border-dashed border-gray-200 dark:border-gray-800 rounded-2xl bg-gray-50/50 dark:bg-gray-900/10 text-center flex flex-col items-center justify-center p-6 space-y-4">
+                <FileSpreadsheet className="w-12 h-12 text-gray-300 dark:text-gray-700 animate-pulse" />
+                <div className="space-y-1 max-w-sm">
+                  <h4 className="text-xs font-bold text-gray-900 dark:text-white">
+                    {language === 'id' ? 'Integrasi Google Sheets Terkunci' : 'Google Sheets Integration Locked'}
+                  </h4>
+                  <p className="text-[11px] text-gray-500 dark:text-gray-400 leading-relaxed">
+                    {language === 'id'
+                      ? 'Silakan hubungkan akun Google Anda terlebih dahulu untuk mengaktifkan pembuat lembar kerja otomatis, ekspor database, dan impor pendaftar secara langsung.'
+                      : 'Please connect your Google account to unlock spreadsheet creation, direct data export, and bi-directional enrollment syncing.'
+                    }
+                  </p>
+                </div>
+                <button
+                  onClick={onGoogleSignIn}
+                  className="px-5 py-2.5 bg-green-600 hover:bg-green-700 text-white font-bold text-xs rounded-xl shadow-sm hover:shadow-md transition-all flex items-center gap-2 cursor-pointer"
+                >
+                  <LogIn className="w-4 h-4" />
+                  <span>{language === 'id' ? 'Mulai Hubungkan Google' : 'Authenticate Google Account'}</span>
+                </button>
+              </div>
+            ) : (
+              /* Connected Integration Actions */
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+                {/* Left Panel: Spreadsheet selection & Creation */}
+                <div className="lg:col-span-2 space-y-6">
+                  {/* Select Spreadsheet Card */}
+                  <div className="p-5 rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm text-left space-y-4">
+                    <h4 className="text-xs font-bold text-gray-900 dark:text-white font-sans uppercase tracking-wider flex items-center gap-1.5 border-b border-gray-150 dark:border-gray-800 pb-2.5">
+                      <FileText className="w-4 h-4 text-green-500" />
+                      {language === 'id' ? 'Pilih Target Spreadsheet' : 'Select Target Spreadsheet'}
+                    </h4>
+
+                    <div className="space-y-3">
+                      <div className="flex gap-2">
+                        <select
+                          value={selectedSpreadsheetId}
+                          onChange={(e) => setSelectedSpreadsheetId(e.target.value)}
+                          className="flex-1 px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-950 text-gray-900 dark:text-white focus:ring-2 focus:ring-green-500"
+                        >
+                          <option value="">-- {language === 'id' ? 'Pilih lembar kerja Anda' : 'Select your spreadsheet'} --</option>
+                          {spreadsheets.map((sheet) => (
+                            <option key={sheet.id} value={sheet.id}>
+                              📊 {sheet.name}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          onClick={() => fetchSpreadsheetsList(googleToken)}
+                          disabled={isLoadingSpreadsheets}
+                          className="p-2 bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 rounded-xl text-gray-600 dark:text-gray-300 disabled:opacity-50 cursor-pointer"
+                          title="Refresh List"
+                        >
+                          <RefreshCw className={`w-4 h-4 ${isLoadingSpreadsheets ? 'animate-spin' : ''}`} />
+                        </button>
+                      </div>
+
+                      {selectedSpreadsheetId && (
+                        <div className="flex items-center justify-between p-3 rounded-xl bg-green-50/50 dark:bg-green-950/10 border border-green-200/40 dark:border-green-900/30">
+                          <span className="text-[10px] text-gray-500 dark:text-gray-400 font-mono text-ellipsis overflow-hidden whitespace-nowrap max-w-[200px]">
+                            ID: <span className="font-bold">{selectedSpreadsheetId}</span>
+                          </span>
+                          <a
+                            href={spreadsheets.find(s => s.id === selectedSpreadsheetId)?.webViewLink || `https://docs.google.com/spreadsheets/d/${selectedSpreadsheetId}/edit`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-[10px] font-bold text-green-600 dark:text-emerald-400 hover:underline flex items-center gap-1 shrink-0 cursor-pointer"
+                          >
+                            <span>Open In Google Sheets</span>
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </a>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Create New Spreadsheet Card */}
+                  <div className="p-5 rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm text-left space-y-4">
+                    <h4 className="text-xs font-bold text-gray-900 dark:text-white font-sans uppercase tracking-wider flex items-center gap-1.5 border-b border-gray-150 dark:border-gray-800 pb-2.5">
+                      <PlusCircle className="w-4 h-4 text-brand-blue" />
+                      {language === 'id' ? 'Buat Spreadsheet Database Baru' : 'Create New Database Sheet'}
+                    </h4>
+
+                    <div className="space-y-3">
+                      <p className="text-[11px] text-gray-500 leading-relaxed">
+                        {language === 'id'
+                          ? 'Gunakan opsi ini jika Anda ingin membuat database pendaftaran baru yang bersih. Aplikasi akan menyusun kolom-kolom data (ID, Nama, NISN, Fokus Jurusan, dll) secara otomatis di Google Drive Anda.'
+                          : 'Create a clean spreadsheet tailored for enrollment rosters. The app automatically titles and defines all the structural columns (ID, Full Name, NISN, Field Focus, etc.).'
+                        }
+                      </p>
+
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          value={newSpreadsheetTitle}
+                          onChange={(e) => setNewSpreadsheetTitle(e.target.value)}
+                          placeholder={language === 'id' ? 'Nama Lembar Kerja Baru...' : 'New Spreadsheet Title...'}
+                          className="flex-1 px-3 py-2 text-xs rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-955 text-gray-900 dark:text-white"
+                        />
+                        <button
+                          onClick={handleCreateNewSheet}
+                          disabled={isSyncing}
+                          className="px-4 py-2 bg-brand-blue hover:bg-brand-blue/90 disabled:opacity-50 text-white font-bold text-xs rounded-xl cursor-pointer"
+                        >
+                          {isSyncing ? 'Processing...' : language === 'id' ? 'Buat & Format' : 'Create & Format'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Sync & Transfer Controls */}
+                  {selectedSpreadsheetId && (
+                    <div className="p-5 rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm text-left space-y-4">
+                      <h4 className="text-xs font-bold text-gray-900 dark:text-white font-sans uppercase tracking-wider flex items-center gap-1.5 border-b border-gray-150 dark:border-gray-800 pb-2.5">
+                        <RefreshCw className="w-4 h-4 text-brand-orange animate-spin-slow" />
+                        {language === 'id' ? 'Tindakan Sinkronisasi Data' : 'Data Synchronization Actions'}
+                      </h4>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        {/* Export Action Card */}
+                        <div className="p-4 rounded-xl border border-gray-150 dark:border-gray-850 bg-gray-55/30 dark:bg-gray-950/20 space-y-3">
+                          <h5 className="text-xs font-bold text-gray-900 dark:text-white">
+                            {language === 'id' ? 'Ekspor ke Google Sheets' : 'Export to Google Sheets'}
+                          </h5>
+                          <p className="text-[10px] text-gray-500 leading-relaxed">
+                            {language === 'id'
+                              ? `Salin ${registrations.length} data pendaftaran dari aplikasi ini ke lembar kerja terpilih (Menimpa Sheet1).`
+                              : `Push your local database containing ${registrations.length} candidates directly into the active spreadsheet (Overwrites Sheet1).`
+                            }
+                          </p>
+                          <button
+                            onClick={() => handleExportToSheets(false)}
+                            disabled={isSyncing}
+                            className="w-full py-2 bg-green-600 hover:bg-green-700 disabled:opacity-50 text-white font-bold text-[11px] rounded-lg cursor-pointer flex items-center justify-center gap-1.5"
+                          >
+                            <FileSpreadsheet className="w-3.5 h-3.5" />
+                            <span>{language === 'id' ? 'Ekspor Sekarang' : 'Export Now'}</span>
+                          </button>
+                        </div>
+
+                        {/* Import Action Card */}
+                        <div className="p-4 rounded-xl border border-gray-150 dark:border-gray-850 bg-gray-55/30 dark:bg-gray-950/20 space-y-3">
+                          <h5 className="text-xs font-bold text-gray-900 dark:text-white">
+                            {language === 'id' ? 'Impor dari Google Sheets' : 'Import from Google Sheets'}
+                          </h5>
+                          <p className="text-[10px] text-gray-500 leading-relaxed">
+                            {language === 'id'
+                              ? 'Baca baris data dari Google Sheets dan gabungkan/timpa ke sistem pendaftaran lokal Anda.'
+                              : 'Fetch rows from Google Sheets database and load them as candidates into this client environment.'
+                            }
+                          </p>
+                          <button
+                            onClick={handleImportFromSheets}
+                            disabled={isSyncing}
+                            className="w-full py-2 bg-brand-blue hover:bg-brand-blue/90 disabled:opacity-50 text-white font-bold text-[11px] rounded-lg cursor-pointer flex items-center justify-center gap-1.5"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            <span>{language === 'id' ? 'Impor Sekarang' : 'Import Now'}</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Auto Sync Toggle option */}
+                      <div className="pt-2 border-t border-gray-150 dark:border-gray-850 flex items-center justify-between">
+                        <div className="space-y-0.5">
+                          <label className="text-xs font-bold text-gray-900 dark:text-white block">
+                            {language === 'id' ? 'Sinkronisasi Otomatis' : 'Automatic Synchronization'}
+                          </label>
+                          <span className="text-[10px] text-gray-500 dark:text-gray-400 block">
+                            {language === 'id'
+                              ? 'Ekspor data ke spreadsheet secara otomatis setiap ada pendaftaran atau pembaruan status baru.'
+                              : 'Auto-update spreadsheet rows whenever a new applicant registers or changes approval status.'
+                            }
+                          </span>
+                        </div>
+                        <label className="relative inline-flex items-center cursor-pointer">
+                          <input 
+                            type="checkbox" 
+                            checked={autoSyncEnabled} 
+                            onChange={(e) => setAutoSyncEnabled(e.target.checked)}
+                            className="sr-only peer"
+                          />
+                          <div className="w-9 h-5 bg-gray-200 dark:bg-gray-800 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-0.5 after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-green-600"></div>
+                        </label>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Right Panel: Operation Console Sync Logs */}
+                <div className="space-y-6">
+                  {/* Console logs card */}
+                  <div className="p-5 rounded-2xl border border-gray-200 dark:border-gray-800 bg-gray-950 text-gray-100 shadow-lg text-left h-[420px] flex flex-col justify-between">
+                    <div className="space-y-3 flex-1 overflow-hidden flex flex-col">
+                      <div className="flex items-center justify-between border-b border-gray-800 pb-2">
+                        <span className="text-[10px] font-mono font-bold text-green-500 uppercase flex items-center gap-1.5">
+                          <span className="w-2 h-2 bg-green-500 rounded-full animate-ping"></span>
+                          System Logs
+                        </span>
+                        <button
+                          onClick={() => setSyncLog([])}
+                          className="text-[9px] text-gray-500 hover:text-white font-mono uppercase cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      </div>
+
+                      {/* Log items */}
+                      <div className="flex-1 overflow-y-auto font-mono text-[9px] space-y-1.5 scrollbar-thin scrollbar-thumb-gray-800">
+                        {syncLog.length === 0 ? (
+                          <p className="text-gray-600 italic">Console idle. No logs recorded.</p>
+                        ) : (
+                          syncLog.map((log, idx) => (
+                            <p 
+                              key={idx} 
+                              className={
+                                log.includes('Error') || log.includes('Failed')
+                                  ? 'text-red-400' 
+                                  : log.includes('Success') || log.includes('created')
+                                  ? 'text-green-400'
+                                  : 'text-gray-300'
+                              }
+                            >
+                              {log}
+                            </p>
+                          ))
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Console Info Footer */}
+                    <div className="border-t border-gray-900 pt-3 flex items-center justify-between text-[10px] font-mono text-gray-500">
+                      <span>API v4 • RESTful</span>
+                      <span className="flex items-center gap-1">
+                        <span className="w-1.5 h-1.5 bg-green-500 rounded-full"></span>
+                        OAUTH CONNECTED
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+      </div>
+    </div>
+  );
+}

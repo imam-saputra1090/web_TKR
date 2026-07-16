@@ -1,0 +1,922 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useEffect } from 'react';
+import { 
+  Users, MapPin, Phone, Mail, Award, CheckCircle2, ChevronRight, 
+  HelpCircle, Heart, Search, MessageSquare, AlertCircle, Wrench, Globe, BookOpen
+} from 'lucide-react';
+import { 
+  Language, StudentActivity, OnlineRegistration, PushNotification, StudentProgress 
+} from './types';
+import { 
+  INITIAL_ACTIVITIES, INITIAL_TESTIMONIALS, INITIAL_CALENDAR_EVENTS, DICTIONARY 
+} from './data/mockData';
+import Navbar from './components/Navbar';
+import Hero from './components/Hero';
+import InteractiveGallery from './components/InteractiveGallery';
+import StudentPortal from './components/StudentPortal';
+import AcademicCalendar from './components/AcademicCalendar';
+import RegistrationForm from './components/RegistrationForm';
+import AdminDashboard from './components/AdminDashboard';
+import { SmkAmalBaktiLogo, TkrBadgeLogo } from './components/Logos';
+import { TkrUser, TkrModul, TkrTugas, TkrNilai, TkrKehadiran } from './types';
+import { 
+  initAuth, 
+  googleSignIn, 
+  googleSignOut 
+} from './lib/googleSheets';
+import { User } from 'firebase/auth';
+
+export default function App() {
+  // 1. Language State
+  const [language, setLanguage] = useState<Language>(() => {
+    const saved = localStorage.getItem('tkr_lang');
+    return (saved as Language) || 'id';
+  });
+
+  // 2. Dark Mode State
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    const saved = localStorage.getItem('tkr_dark');
+    return saved ? saved === 'true' : true; // Default to dark mode for high-tech aesthetic
+  });
+
+  // 3. Navigation Tab
+  const [activeTab, setActiveTab] = useState<string>('home');
+
+  // 4. Global Search query
+  const [searchQuery, setSearchQuery] = useState<string>('');
+
+  // 5. Dynamic Content States (with LocalStorage)
+  const [activities, setActivities] = useState<StudentActivity[]>(() => {
+    const saved = localStorage.getItem('tkr_activities');
+    return saved ? JSON.parse(saved) : INITIAL_ACTIVITIES;
+  });
+
+  const [registrations, setRegistrations] = useState<OnlineRegistration[]>(() => {
+    const saved = localStorage.getItem('tkr_registrations');
+    return saved ? JSON.parse(saved) : [];
+  });
+
+  const [notifications, setNotifications] = useState<PushNotification[]>(() => {
+    const saved = localStorage.getItem('tkr_notifications');
+    if (saved) return JSON.parse(saved);
+    
+    // Default initial notification
+    return [
+      {
+        id: 'notif-welcome',
+        titleId: 'Selamat Datang di Portal TKR!',
+        titleEn: 'Welcome to the TKR Portal!',
+        messageId: 'Sistem pembelajaran, kuis, leaderboard, dan pendaftaran daring resmi berjalan secara real-time!',
+        messageEn: 'Learning management, quizzes, global leaderboard, and online admission are fully active!',
+        timestamp: new Date().toLocaleTimeString(),
+        isRead: false,
+        type: 'info'
+      }
+    ];
+  });
+
+  const [studentProgress, setStudentProgress] = useState<StudentProgress>(() => {
+    const saved = localStorage.getItem('tkr_progress');
+    return saved ? JSON.parse(saved) : {
+      completedSubjectIds: [],
+      quizHighscores: {},
+      points: 450,
+      badges: [
+        {
+          id: 'badge-1',
+          nameId: 'Pioneer TKR',
+          nameEn: 'TKR Pioneer',
+          descriptionId: 'Mulai petualangan belajar otomotif pertama Anda.',
+          descriptionEn: 'Start your very first automotive learning adventure.',
+          icon: '🚀',
+          unlockedAt: new Date().toLocaleDateString()
+        }
+      ],
+      dailyStreak: 3,
+      lastStudyDate: new Date().toISOString().split('T')[0]
+    };
+  });
+
+  // Student Portal Authenticated User State
+  const [studentUser, setStudentUser] = useState<TkrUser | null>(() => {
+    const saved = localStorage.getItem('tkr_student_user');
+    return saved ? JSON.parse(saved) : null;
+  });
+
+  // Admin Dashboard Logged In State
+  const [adminLoggedIn, setAdminLoggedIn] = useState<boolean>(() => {
+    return localStorage.getItem('tkr_admin_logged_in') === 'true';
+  });
+
+  // Local TKR Database Fallbacks
+  const [localUsers, setLocalUsers] = useState<TkrUser[]>(() => {
+    const saved = localStorage.getItem('tkr_local_users');
+    return saved ? JSON.parse(saved) : [
+      { username: 'admin', password: 'admin123', role: 'admin', fullName: 'Administrator TKR', className: 'All Classes', points: 0 },
+      { username: 'siswa1', password: 'siswa123', role: 'siswa', fullName: 'Budi Santoso', className: 'XI TKR 1', points: 340 },
+      { username: 'siswa2', password: 'siswa123', role: 'siswa', fullName: 'Roni Wijaya', className: 'XI TKR 2', points: 120 }
+    ];
+  });
+
+  const [localModuls, setLocalModuls] = useState<TkrModul[]>(() => {
+    const saved = localStorage.getItem('tkr_local_moduls');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved) as TkrModul[];
+        let changed = false;
+        const migrated = parsed.map(m => {
+          if (m.category === 'PKK') {
+            changed = true;
+            return {
+              ...m,
+              title: 'Kreativitas, Inovasi, dan Kewirausahaan Bengkel (KIK)',
+              category: 'KIK'
+            };
+          }
+          return m;
+        });
+        if (changed) {
+          localStorage.setItem('tkr_local_moduls', JSON.stringify(migrated));
+          return migrated;
+        }
+        return parsed;
+      } catch (e) {
+        // Fallback
+      }
+    }
+    return [
+      { id: 'M1', title: 'Overhaul Engine Tune-Up (PMKR)', description: 'Panduan langkah demi langkah menyetel celah katup, mengukur tekanan kompresi, dan membersihkan busi.', category: 'PMKR', link: 'https://docs.google.com/presentation/d/1-example/edit' },
+      { id: 'M2', title: 'Troubleshooting Transmisi Manual (PSTKR)', description: 'Mendiagnosa suara kasar gigi transmisi, poros macet, dan kopling selip kendaraan ringan.', category: 'PSTKR', link: 'https://docs.google.com/document/d/2-example/edit' },
+      { id: 'M3', title: 'Sistem Kelistrikan Bodi Kendaraan (PKKR)', description: 'Skema rangkaian lampu kepala, lampu tanda belok, hazard, klakson, dan pemasangan fuse (sekring).', category: 'PKKR', link: 'https://example.com/bodi-wiring' },
+      { id: 'M4', title: 'Ecu & Sensor Scanning (Ototronik)', description: 'Penggunaan Scanner OBD2, membaca Diagnostic Trouble Code (DTC), dan membersihkan sensor MAF/O2.', category: 'Ototronik', link: 'https://example.com/obd-guide' },
+      { id: 'M5', title: 'Kreativitas, Inovasi, dan Kewirausahaan Bengkel (KIK)', description: 'Strategi mendirikan bengkel motor/mobil, perhitungan modal awal, break-even point (BEP), dan pelayanan konsumen.', category: 'KIK', link: 'https://example.com/bengkel-business' }
+    ];
+  });
+
+  const [localTugas, setLocalTugas] = useState<TkrTugas[]>(() => {
+    const saved = localStorage.getItem('tkr_local_tugas');
+    return saved ? JSON.parse(saved) : [
+      { id: 'T1', title: 'Melakukan Tune-up Mesin 4 Silinder', deadline: '2026-07-20', status: 'Belum Selesai', score: 0, username: 'siswa1' },
+      { id: 'T2', title: 'Penyetelan Rem Tromol Belakang', deadline: '2026-07-24', status: 'Selesai', score: 95, username: 'siswa1' },
+      { id: 'T3', title: 'Wiring Sistem Klakson & Lampu Kota', deadline: '2026-07-28', status: 'Belum Selesai', score: 0, username: 'siswa1' },
+      { id: 'T1', title: 'Melakukan Tune-up Mesin 4 Silinder', deadline: '2026-07-20', status: 'Selesai', score: 88, username: 'siswa2' },
+      { id: 'T2', title: 'Penyetelan Rem Tromol Belakang', deadline: '2026-07-24', status: 'Belum Selesai', score: 0, username: 'siswa2' }
+    ];
+  });
+
+  const [localNilais, setLocalNilais] = useState<TkrNilai[]>(() => {
+    const saved = localStorage.getItem('tkr_local_nilais');
+    return saved ? JSON.parse(saved) : [
+      { username: 'siswa1', subject: 'PMKR (Mesin)', quizScore: 85, assignmentScore: 95, examScore: 88, totalScore: 89 },
+      { username: 'siswa1', subject: 'PSTKR (Sasis)', quizScore: 78, assignmentScore: 90, examScore: 80, totalScore: 83 },
+      { username: 'siswa1', subject: 'PKKR (Kelistrikan)', quizScore: 92, assignmentScore: 85, examScore: 90, totalScore: 89 },
+      { username: 'siswa2', subject: 'PMKR (Mesin)', quizScore: 80, assignmentScore: 88, examScore: 82, totalScore: 83 },
+      { username: 'siswa2', subject: 'PSTKR (Sasis)', quizScore: 85, assignmentScore: 75, examScore: 78, totalScore: 79 }
+    ];
+  });
+
+  const [localKehadirans, setLocalKehadirans] = useState<TkrKehadiran[]>(() => {
+    const saved = localStorage.getItem('tkr_local_kehadirans');
+    return saved ? JSON.parse(saved) : [
+      { date: '2026-07-13', status: 'Hadir', notes: 'Mengkuti materi dasar katup', username: 'siswa1' },
+      { date: '2026-07-14', status: 'Hadir', notes: 'Praktek bongkar transmisi', username: 'siswa1' },
+      { date: '2026-07-15', status: 'Hadir', notes: 'Mengerjakan tes kelistrikan bodi', username: 'siswa1' },
+      { date: '2026-07-13', status: 'Hadir', notes: 'Mengkuti materi dasar katup', username: 'siswa2' },
+      { date: '2026-07-14', status: 'Sakit', notes: 'Keterangan surat dokter', username: 'siswa2' },
+      { date: '2026-07-15', status: 'Hadir', notes: 'Mengerjakan tes kelistrikan bodi', username: 'siswa2' }
+    ];
+  });
+
+  // Google Sheets OAuth & User State
+  const [googleUser, setGoogleUser] = useState<User | null>(null);
+  const [googleToken, setGoogleToken] = useState<string | null>(null);
+  const [isGoogleLoading, setIsGoogleLoading] = useState<boolean>(true);
+
+  // Initialize Google Auth state on load
+  useEffect(() => {
+    const unsubscribe = initAuth(
+      (user, token) => {
+        setGoogleUser(user);
+        setGoogleToken(token);
+        setIsGoogleLoading(false);
+      },
+      () => {
+        setGoogleUser(null);
+        setGoogleToken(null);
+        setIsGoogleLoading(false);
+      }
+    );
+    return () => {
+      if (typeof unsubscribe === 'function') {
+        unsubscribe();
+      }
+    };
+  }, []);
+
+  const handleGoogleSignIn = async () => {
+    setIsGoogleLoading(true);
+    try {
+      const result = await googleSignIn();
+      if (result) {
+        setGoogleUser(result.user);
+        setGoogleToken(result.accessToken);
+        addNotification(
+          'Google Sheets Terhubung!',
+          'Google Sheets Connected!',
+          `Akun Google ${result.user.displayName} berhasil terhubung dengan portal TKR.`,
+          `Google Account ${result.user.displayName} successfully connected to the TKR portal.`,
+          'achievement'
+        );
+      }
+    } catch (err: any) {
+      if (err && (err.code === 'auth/popup-closed-by-user' || err.code === 'auth/cancelled-popup-request')) {
+        console.warn('Google Sign-In cancelled or closed by user.');
+        return;
+      }
+      console.error('Sign in failed:', err);
+      addNotification(
+        'Koneksi Google Gagal',
+        'Google Connection Failed',
+        'Gagal menghubungkan akun Google Anda. Silakan coba lagi.',
+        'Failed to connect your Google account. Please try again.',
+        'warning'
+      );
+    } finally {
+      setIsGoogleLoading(false);
+    }
+  };
+
+  const handleGoogleSignOut = async () => {
+    try {
+      await googleSignOut();
+      setGoogleUser(null);
+      setGoogleToken(null);
+      addNotification(
+        'Sesi Google Berakhir',
+        'Google Session Disconnected',
+        'Akun Google Anda telah aman diputuskan dari sistem.',
+        'Your Google account has been safely disconnected from the system.',
+        'info'
+      );
+    } catch (err) {
+      console.error('Sign out failed:', err);
+    }
+  };
+
+  const dict = DICTIONARY[language];
+
+  // Sync state changes with LocalStorage
+  useEffect(() => {
+    localStorage.setItem('tkr_lang', language);
+  }, [language]);
+
+  useEffect(() => {
+    localStorage.setItem('tkr_dark', String(darkMode));
+    if (darkMode) {
+      document.documentElement.classList.add('dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+    }
+  }, [darkMode]);
+
+  useEffect(() => {
+    localStorage.setItem('tkr_activities', JSON.stringify(activities));
+  }, [activities]);
+
+  useEffect(() => {
+    localStorage.setItem('tkr_registrations', JSON.stringify(registrations));
+  }, [registrations]);
+
+  useEffect(() => {
+    localStorage.setItem('tkr_notifications', JSON.stringify(notifications));
+  }, [notifications]);
+
+  useEffect(() => {
+    localStorage.setItem('tkr_progress', JSON.stringify(studentProgress));
+  }, [studentProgress]);
+
+  useEffect(() => {
+    localStorage.setItem('tkr_admin_logged_in', String(adminLoggedIn));
+  }, [adminLoggedIn]);
+
+  useEffect(() => {
+    localStorage.setItem('tkr_local_users', JSON.stringify(localUsers));
+  }, [localUsers]);
+
+  useEffect(() => {
+    localStorage.setItem('tkr_local_moduls', JSON.stringify(localModuls));
+  }, [localModuls]);
+
+  useEffect(() => {
+    localStorage.setItem('tkr_local_tugas', JSON.stringify(localTugas));
+  }, [localTugas]);
+
+  useEffect(() => {
+    localStorage.setItem('tkr_local_nilais', JSON.stringify(localNilais));
+  }, [localNilais]);
+
+  useEffect(() => {
+    localStorage.setItem('tkr_local_kehadirans', JSON.stringify(localKehadirans));
+  }, [localKehadirans]);
+
+  // Helper: Trigger/Push a system notification toast
+  const addNotification = (
+    titleId: string, 
+    titleEn: string, 
+    msgId: string, 
+    msgEn: string, 
+    type: PushNotification['type'] = 'info'
+  ) => {
+    const newNotif: PushNotification = {
+      id: `notif-${Date.now()}`,
+      titleId,
+      titleEn,
+      messageId: msgId,
+      messageEn: msgEn,
+      timestamp: new Date().toLocaleTimeString(),
+      isRead: false,
+      type
+    };
+    setNotifications(prev => [newNotif, ...prev]);
+  };
+
+  // Student study helper cron simulator (Reminds student of daily streak)
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      addNotification(
+        'Pengingat Harian TKR!',
+        'Daily TKR Study Reminder!',
+        'Ayo tingkatkan pengetahuan otomotif Anda hari ini! Jaga streak harian Anda agar tidak terputus.',
+        'Keep up your automotive wisdom today! Maintain your active study streak and stay consistent.',
+        'warning'
+      );
+    }, 45000); // Trigger a nice reminder toast after 45s of app usage
+
+    return () => clearTimeout(timer);
+  }, []);
+
+  // Admin Handler: Approve a PPDB registrant
+  const handleApproveRegistration = (id: string) => {
+    setRegistrations(prev =>
+      prev.map(reg => {
+        if (reg.id === id) {
+          addNotification(
+            'Pendaftaran Diterima!',
+            'Registration Approved!',
+            `Selamat, berkas calon siswa ${reg.fullName} telah disetujui untuk TKR. Silakan registrasi ulang di sekolah.`,
+            `Congratulations, the application of student candidate ${reg.fullName} has been approved for TKR.`,
+            'info'
+          );
+          return { ...reg, status: 'Approved' };
+        }
+        return reg;
+      })
+    );
+  };
+
+  // Admin Handler: Reject a PPDB registrant
+  const handleRejectRegistration = (id: string) => {
+    setRegistrations(prev =>
+      prev.map(reg => {
+        if (reg.id === id) {
+          addNotification(
+            'Pendaftaran Ditolak / Berkas Kurang',
+            'Registration Rejected / Missing files',
+            `Pendaftaran calon siswa ${reg.fullName} membutuhkan dokumen perbaikan. Silakan hubungi sekretariat PPDB.`,
+            `The admission of ${reg.fullName} requires document rectification. Contact PPDB desk.`,
+            'warning'
+          );
+          return { ...reg, status: 'Rejected' };
+        }
+        return reg;
+      })
+    );
+  };
+
+  // Admin Handler: Add new Student Activity / Achievement Blog
+  const handleAddActivity = (newAct: Omit<StudentActivity, 'id' | 'likes'>) => {
+    const freshAct: StudentActivity = {
+      ...newAct,
+      id: `act-${Date.now()}`,
+      likes: 5
+    };
+    setActivities(prev => [freshAct, ...prev]);
+    addNotification(
+      'Informasi Kegiatan Baru!',
+      'New Activity Update!',
+      `Kegiatan "${newAct.titleId}" baru saja diterbitkan di halaman depan portal.`,
+      `The event "${newAct.titleEn}" was published on the front page blog.`,
+      'info'
+    );
+  };
+
+  // Admin Handler: Broadcast custom notification to all students
+  const handleBroadcastNotification = (titleId: string, titleEn: string, msgId: string, msgEn: string) => {
+    addNotification(titleId, titleEn, msgId, msgEn, 'info');
+  };
+
+  // Registration Form Submit Handler
+  const handleRegisterSubmit = (formData: Omit<OnlineRegistration, 'id' | 'status' | 'registeredAt'>) => {
+    const newReg: OnlineRegistration = {
+      ...formData,
+      id: `reg-${Date.now()}`,
+      status: 'Pending',
+      registeredAt: new Date().toISOString().split('T')[0]
+    };
+    setRegistrations(prev => [...prev, newReg]);
+    addNotification(
+      'Pendaftaran Terkirim!',
+      'Application Submitted!',
+      'Berkas pendaftaran PPDB TKR Anda telah sukses tersimpan di basis data sekolah.',
+      'Your TKR admission application has been successfully saved to the school database.',
+      'info'
+    );
+  };
+
+  // Filter components dynamically based on search queries
+  const getFilteredActivities = () => {
+    if (!searchQuery) return activities;
+    const q = searchQuery.toLowerCase();
+    return activities.filter(
+      act => 
+        act.titleId.toLowerCase().includes(q) || 
+        act.titleEn.toLowerCase().includes(q) || 
+        act.descriptionId.toLowerCase().includes(q) || 
+        act.descriptionEn.toLowerCase().includes(q)
+    );
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col font-sans bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 transition-colors duration-300">
+      
+      {/* 1. Navbar */}
+      <Navbar
+        language={language}
+        setLanguage={setLanguage}
+        darkMode={darkMode}
+        setDarkMode={setDarkMode}
+        activeTab={activeTab}
+        setActiveTab={(tab) => {
+          setActiveTab(tab);
+          // Auto clear search when changing screens
+          setSearchQuery('');
+        }}
+        searchQuery={searchQuery}
+        setSearchQuery={setSearchQuery}
+        notifications={notifications}
+        setNotifications={setNotifications}
+      />
+
+      {/* 2. Main Body Contents */}
+      <main className="flex-1">
+        
+        {/* If Search query is active, display a beautiful customized search-result viewport */}
+        {searchQuery ? (
+          <div className="py-12 bg-gray-50 dark:bg-gray-900 min-h-[400px]">
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 text-left">
+              <h2 className="text-xl font-bold mb-6 text-gray-900 dark:text-white">
+                {dict.searchResult} "<span className="text-brand-orange font-mono">{searchQuery}</span>"
+              </h2>
+
+              {getFilteredActivities().length === 0 ? (
+                <div className="py-12 text-center text-gray-500">
+                  <AlertCircle className="w-10 h-10 text-gray-400 mx-auto mb-3" />
+                  <p>{dict.emptyResult}</p>
+                </div>
+              ) : (
+                <InteractiveGallery
+                  language={language}
+                  activities={getFilteredActivities()}
+                  setActivities={setActivities}
+                />
+              )}
+            </div>
+          </div>
+        ) : (
+          /* Normal Tab Router */
+          <>
+            {activeTab === 'home' && (
+              <div className="animate-fadeIn">
+                {/* Hero Showcase with Points state */}
+                <Hero 
+                  language={language} 
+                  setActiveTab={setActiveTab} 
+                  studentPoints={studentProgress.points} 
+                />
+
+                {/* Dinamis Kegiatan & Prestasi Gallery */}
+                <InteractiveGallery
+                  language={language}
+                  activities={activities}
+                  setActivities={setActivities}
+                />
+
+                {/* Capaian Pembelajaran (CP) Kurikulum Merdeka Section */}
+                <div className="py-16 bg-white dark:bg-gray-900 border-b border-gray-100 dark:border-gray-800 transition-colors duration-300">
+                  <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                    <div className="text-center max-w-2xl mx-auto mb-12">
+                      <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-mono font-bold uppercase tracking-wider bg-brand-blue/10 text-brand-blue dark:bg-brand-blue/20 border border-brand-blue/30 mb-3">
+                        <BookOpen className="w-3.5 h-3.5" />
+                        <span>{language === 'id' ? 'Kurikulum Merdeka Kejuruan' : 'Vocational Curriculum'}</span>
+                      </div>
+                      <h2 className="text-2xl sm:text-3xl font-black font-sans text-gray-900 dark:text-white flex items-center justify-center gap-2">
+                        {language === 'id' ? 'Capaian Pembelajaran (CP) Otomotif' : 'Automotive Learning Achievements'}
+                      </h2>
+                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">
+                        {language === 'id'
+                          ? 'Kesesuaian standar kompetensi keahlian Teknik Kendaraan Ringan berpatokan resmi pada pedoman Kementerian Pendidikan.'
+                          : 'Alignment of Light Vehicle Engineering competencies officially benchmarked with Ministry guidelines.'
+                        }
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-8 max-w-4xl mx-auto">
+                      {/* Fase E - Kelas X */}
+                      <div className="p-6 rounded-2xl border border-gray-200 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-950/40 text-left relative overflow-hidden group hover:border-brand-orange transition-all duration-350">
+                        <div className="absolute top-0 right-0 w-20 h-20 bg-brand-orange/[0.03] rounded-bl-full pointer-events-none" />
+                        <div className="space-y-4">
+                          <span className="text-[10px] font-mono font-bold uppercase tracking-wider px-2.5 py-1 rounded-md bg-brand-orange/10 text-brand-orange dark:bg-brand-orange/20 border border-brand-orange/20">
+                            {language === 'id' ? 'Fase E • Kelas X' : 'Phase E • Grade X'}
+                          </span>
+                          <h3 className="text-base font-black text-gray-900 dark:text-white font-sans">
+                            Dasar-dasar Teknik Otomotif
+                          </h3>
+                          <p className="text-xs text-gray-500 leading-relaxed">
+                            {language === 'id'
+                              ? 'Mencakup pengenalan bisnis otomotif, perkembangan teknologi, profesi dan kewirausahaan, serta dasar perawatan dan perbaikan kendaraan ringan.'
+                              : 'Includes introduction to automotive business, technology trends, vocational profiles, entrepreneurship, and basic light vehicle maintenance.'
+                            }
+                          </p>
+                          <a
+                            href="https://guru.kemendikdasmen.go.id/kurikulum/referensi-penerapan/capaian-pembelajaran/smk/dasar-dasar-teknik-otomotif/fase-e/"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 text-xs font-bold text-brand-orange hover:text-neon-orange group-hover:translate-x-1 transition-transform"
+                          >
+                            <span>{language === 'id' ? 'Lihat CP Resmi Fase E' : 'View Phase E Official CP'}</span>
+                            <ChevronRight className="w-4 h-4" />
+                          </a>
+                        </div>
+                      </div>
+
+                      {/* Fase F - Kelas XI & XII */}
+                      <div className="p-6 rounded-2xl border border-gray-200 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-950/40 text-left relative overflow-hidden group hover:border-brand-blue transition-all duration-350">
+                        <div className="absolute top-0 right-0 w-20 h-20 bg-brand-blue/[0.03] rounded-bl-full pointer-events-none" />
+                        <div className="space-y-4">
+                          <span className="text-[10px] font-mono font-bold uppercase tracking-wider px-2.5 py-1 rounded-md bg-brand-blue/10 text-brand-blue dark:bg-brand-blue/20 border border-brand-blue/20">
+                            {language === 'id' ? 'Fase F • Kelas XI & XII' : 'Phase F • Grade XI & XII'}
+                          </span>
+                          <h3 className="text-base font-black text-gray-900 dark:text-white font-sans">
+                            Teknik Kendaraan Ringan (TKR)
+                          </h3>
+                          <p className="text-xs text-gray-500 leading-relaxed">
+                            {language === 'id'
+                              ? 'Fokus kompetensi mendalam pada pemeliharaan mesin, sasis, pemindah tenaga, sistem kelistrikan, sistem kontrol elektronik otomotif (Ototronik), dan PKK.'
+                              : 'Deep competency focus on engines, chassis, powertrains, electrical systems, advanced automotive electronic control systems (Ototronik), and PKK.'
+                            }
+                          </p>
+                          <a
+                            href="https://guru.kemendikdasmen.go.id/kurikulum/referensi-penerapan/capaian-pembelajaran/smk/teknik-kendaraan-ringan/fase-f/"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 text-xs font-bold text-brand-blue hover:text-neon-cyan group-hover:translate-x-1 transition-transform"
+                          >
+                            <span>{language === 'id' ? 'Lihat CP Resmi Fase F' : 'View Phase F Official CP'}</span>
+                            <ChevronRight className="w-4 h-4" />
+                          </a>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Alumni Testimonials Area */}
+                <div className="py-16 bg-gray-50 dark:bg-gray-950 border-b border-gray-100 dark:border-gray-900 transition-colors duration-300">
+                  <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                    <div className="text-center max-w-2xl mx-auto mb-10">
+                      <h2 className="text-2xl sm:text-3xl font-black font-sans text-gray-900 dark:text-white flex items-center justify-center gap-2">
+                        <MessageSquare className="text-brand-orange w-6 h-6" />
+                        {dict.testimonials}
+                      </h2>
+                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">
+                        {language === 'id'
+                          ? 'Dengarkan kisah sukses alumni TKR SMK Amal Bakti Jatimulyo yang kini berkarir gemilang di industri manufaktur & bisnis otomotif mandiri.'
+                          : 'Listen to the success stories of our TKR graduates currently thriving in major automotive manufacturing & repair startups.'
+                        }
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-8 max-w-4xl mx-auto">
+                      {INITIAL_TESTIMONIALS.map((test) => (
+                        <div
+                          key={test.id}
+                          className="p-6 rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-sm text-left relative overflow-hidden flex flex-col justify-between"
+                        >
+                          <div className="absolute top-0 right-0 w-16 h-16 bg-brand-orange/5 rounded-bl-full pointer-events-none" />
+                          <p className="text-xs italic text-gray-600 dark:text-gray-300 leading-relaxed z-10">
+                            "{language === 'id' ? test.textId : test.textEn}"
+                          </p>
+
+                          <div className="flex items-center gap-3 pt-6 mt-6 border-t border-gray-100 dark:border-gray-800">
+                            <img
+                              src={test.avatarUrl}
+                              alt={test.name}
+                              className="w-10 h-10 rounded-xl object-cover border border-brand-orange"
+                              referrerPolicy="no-referrer"
+                            />
+                            <div>
+                              <h4 className="text-xs font-bold text-gray-900 dark:text-white">
+                                {test.name}
+                              </h4>
+                              <p className="text-[10px] text-brand-blue dark:text-neon-cyan font-mono">
+                                {test.classYear} • {language === 'id' ? test.occupationId : test.occupationEn}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Industrial Partners Logo banner */}
+                <div className="py-12 bg-white dark:bg-gray-900 transition-colors duration-300">
+                  <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 text-center">
+                    <p className="text-[10px] font-mono font-bold text-gray-400 uppercase tracking-widest mb-6">
+                      {language === 'id' ? 'DIPIHAKKAN & DISUPPORT OLEH MITRA INDUSTRI UTAMA' : 'TRUSTED & PARTNERED WITH PRIMARY AUTOMOTIVE INDUSTRIES'}
+                    </p>
+                    <div className="flex flex-wrap items-center justify-center gap-4 md:gap-6 mt-4">
+                      <span className="px-4 py-2.5 rounded-xl bg-gray-150/40 dark:bg-gray-800/40 border border-gray-200/50 dark:border-gray-800 font-mono text-xs font-black tracking-wide text-gray-700 dark:text-gray-200 shadow-sm transition-all hover:border-brand-orange hover:text-brand-orange">TOYOTA AUTO2000 RAJABASA</span>
+                      <span className="px-4 py-2.5 rounded-xl bg-gray-150/40 dark:bg-gray-800/40 border border-gray-200/50 dark:border-gray-800 font-mono text-xs font-black tracking-wide text-gray-700 dark:text-gray-200 shadow-sm transition-all hover:border-brand-orange hover:text-brand-orange">AUTO CENGGO MOTOR</span>
+                      <span className="px-4 py-2.5 rounded-xl bg-gray-150/40 dark:bg-gray-800/40 border border-gray-200/50 dark:border-gray-800 font-mono text-xs font-black tracking-wide text-gray-700 dark:text-gray-200 shadow-sm transition-all hover:border-brand-orange hover:text-brand-orange">ANUGERAH TEHNIK</span>
+                      <span className="px-4 py-2.5 rounded-xl bg-gray-150/40 dark:bg-gray-800/40 border border-gray-200/50 dark:border-gray-800 font-mono text-xs font-black tracking-wide text-gray-700 dark:text-gray-200 shadow-sm transition-all hover:border-brand-orange hover:text-brand-orange">LESTARI JAYA MOTOR</span>
+                    </div>
+                  </div>
+                </div>
+
+              </div>
+            )}
+
+            {activeTab === 'dashboard' && (
+              <div className="animate-fadeIn">
+                <StudentPortal
+                  language={language}
+                  googleToken={googleToken}
+                  selectedSpreadsheetId={localStorage.getItem('tkr_selected_sheet_id') || ''}
+                  studentUser={studentUser}
+                  setStudentUser={setStudentUser}
+                  addNotification={addNotification}
+                  localUsers={localUsers}
+                  localModuls={localModuls}
+                  localTugas={localTugas}
+                  localNilais={localNilais}
+                  localKehadirans={localKehadirans}
+                  setLocalTugas={setLocalTugas}
+                  setLocalKehadirans={setLocalKehadirans}
+                  setLocalUsers={setLocalUsers}
+                />
+              </div>
+            )}
+
+            {activeTab === 'calendar' && (
+              <div className="animate-fadeIn">
+                <AcademicCalendar language={language} events={INITIAL_CALENDAR_EVENTS} />
+              </div>
+            )}
+
+            {activeTab === 'register' && (
+              <div className="animate-fadeIn">
+                <RegistrationForm
+                  language={language}
+                  onRegisterSubmit={handleRegisterSubmit}
+                  registrations={registrations}
+                />
+              </div>
+            )}
+
+            {activeTab === 'admin' && (
+              <div className="animate-fadeIn">
+                {!adminLoggedIn ? (
+                  <div className="py-16 bg-gradient-to-br from-gray-50 via-white to-gray-100 dark:from-gray-950 dark:via-gray-900 dark:to-black min-h-[500px] flex items-center justify-center p-4">
+                    <div className="w-full max-w-md p-8 rounded-3xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900/85 backdrop-blur-md shadow-2xl text-left relative overflow-hidden">
+                      <div className="absolute top-0 right-0 w-24 h-24 bg-brand-blue/5 rounded-bl-full pointer-events-none" />
+                      <div className="text-center space-y-2 mb-8">
+                        <div className="mx-auto w-12 h-12 rounded-2xl bg-brand-blue text-white flex items-center justify-center shadow-lg shadow-brand-blue/20">
+                          <Users className="w-6 h-6" />
+                        </div>
+                        <h2 className="text-xl font-black font-sans text-gray-900 dark:text-white uppercase tracking-tight">
+                          {language === 'id' ? 'Sesi Admin TKR' : 'TKR Administrator'}
+                        </h2>
+                        <p className="text-xs text-gray-500 max-w-xs mx-auto">
+                          {language === 'id'
+                            ? 'Otorisasi diperlukan untuk mengelola pendaftaran, kegiatan sekolah, dan integrasi Google Sheets.'
+                            : 'Enter credentials to authorize access to database modules and student rosters.'
+                          }
+                        </p>
+                      </div>
+                      
+                      {/* Admin form */}
+                      <form onSubmit={async (e) => {
+                        e.preventDefault();
+                        const f = e.currentTarget;
+                        const u = (f.elements.namedItem('adminUsername') as HTMLInputElement).value.trim().toLowerCase();
+                        const p = (f.elements.namedItem('adminPassword') as HTMLInputElement).value.trim();
+                        
+                        if (u === 'admin' && p === 'admin123') {
+                          setAdminLoggedIn(true);
+                          addNotification(
+                            'Otorisasi Sukses!',
+                            'Authorization Successful!',
+                            'Selamat datang, Administrator. Panel pengelolaan aktif.',
+                            'Welcome back, Administrator. Full credentials unlocked.',
+                            'achievement'
+                          );
+                        } else {
+                          alert(language === 'id' ? 'Kredensial admin salah!' : 'Invalid administrator credentials!');
+                        }
+                      }} className="space-y-4">
+                        <div className="space-y-1">
+                          <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Admin Username</label>
+                          <input
+                            type="text"
+                            name="adminUsername"
+                            required
+                            placeholder="e.g. admin"
+                            className="w-full px-3.5 py-2.5 text-xs rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-white focus:ring-2 focus:ring-brand-blue"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Password</label>
+                          <input
+                            type="password"
+                            name="adminPassword"
+                            required
+                            placeholder="••••••••"
+                            className="w-full px-3.5 py-2.5 text-xs rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-white focus:ring-2 focus:ring-brand-blue"
+                          />
+                        </div>
+                        <button
+                          type="submit"
+                          className="w-full py-2.5 bg-brand-blue hover:bg-brand-blue/95 text-white font-bold text-xs rounded-xl shadow-lg shadow-brand-blue/15 transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                        >
+                          <span>{language === 'id' ? 'Masuk sebagai Admin' : 'Authorize Credentials'}</span>
+                        </button>
+                      </form>
+                      <div className="mt-6 pt-4 border-t border-gray-150 dark:border-gray-800 text-center text-[10px] text-gray-400">
+                        {language === 'id' ? '💡 Akun demo: admin / admin123' : '💡 Demo Account: admin / admin123'}
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <AdminDashboard
+                    language={language}
+                    registrations={registrations}
+                    setRegistrations={setRegistrations}
+                    onApproveRegistration={handleApproveRegistration}
+                    onRejectRegistration={handleRejectRegistration}
+                    onAddActivity={handleAddActivity}
+                    onBroadcastNotif={handleBroadcastNotification}
+                    googleUser={googleUser}
+                    googleToken={googleToken}
+                    onGoogleSignIn={handleGoogleSignIn}
+                    onGoogleSignOut={handleGoogleSignOut}
+                    addNotification={addNotification}
+                    onLogoutAdmin={() => {
+                      setAdminLoggedIn(false);
+                      addNotification(
+                        'Sesi Admin Berakhir',
+                        'Admin Session Ended',
+                        'Anda telah keluar dengan aman dari panel admin.',
+                        'You have safely logged out from your administrative terminal.',
+                        'info'
+                      );
+                    }}
+                  />
+                )}
+              </div>
+            )}
+          </>
+        )}
+
+      </main>
+
+      {/* 3. Footer */}
+      <footer className="bg-gray-50 dark:bg-gray-950 border-t border-gray-150 dark:border-gray-900 transition-colors duration-300 py-12 text-xs">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 md:grid-cols-4 gap-8 text-left">
+          
+          {/* Logo & Description */}
+          <div className="space-y-3">
+            <div className="flex items-center gap-2.5" id="footer-logo">
+              <div className="p-1 rounded-lg bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 shadow-sm">
+                <SmkAmalBaktiLogo size={28} />
+              </div>
+              <span className="font-sans font-black text-sm text-gray-950 dark:text-white">
+                TKR SMK Amal Bakti
+              </span>
+            </div>
+            <p className="text-[11px] text-gray-500 dark:text-gray-400 leading-relaxed">
+              {language === 'id' 
+                ? 'Jurusan Teknik Kendaraan Ringan terakreditasi B dengan fokus kurikulum industri digital modern & konvensional.'
+                : 'Light Vehicle Automotive Department accredited B specializing in modern digital and physical engine curricula.'
+              }
+            </p>
+          </div>
+
+          {/* Quick Links */}
+          <div>
+            <h4 className="font-sans font-bold text-gray-900 dark:text-white mb-3">
+              {language === 'id' ? 'Navigasi Portal' : 'Portal Links'}
+            </h4>
+            <ul className="space-y-2 text-gray-500 dark:text-gray-400">
+              <li>
+                <button onClick={() => setActiveTab('home')} className="hover:text-brand-orange">
+                  {dict.navHome}
+                </button>
+              </li>
+              <li>
+                <button onClick={() => setActiveTab('dashboard')} className="hover:text-brand-orange">
+                  {dict.navDashboard}
+                </button>
+              </li>
+              <li>
+                <button onClick={() => setActiveTab('calendar')} className="hover:text-brand-orange">
+                  {dict.navCalendar}
+                </button>
+              </li>
+              <li>
+                <button onClick={() => setActiveTab('register')} className="hover:text-brand-orange">
+                  {dict.navRegister}
+                </button>
+              </li>
+            </ul>
+          </div>
+
+          {/* School Contact info */}
+          <div>
+            <h4 className="font-sans font-bold text-gray-900 dark:text-white mb-3">
+              {dict.contactTitle}
+            </h4>
+            <ul className="space-y-2 text-gray-500 dark:text-gray-400">
+              <li className="flex items-start gap-2">
+                <MapPin className="w-3.5 h-3.5 text-brand-orange shrink-0 mt-0.5" />
+                <span className="leading-tight">{dict.address}</span>
+              </li>
+              <li className="flex items-center gap-2">
+                <Phone className="w-3.5 h-3.5 text-brand-blue shrink-0" />
+                <a 
+                  href="https://wa.me/6285664236522" 
+                  target="_blank" 
+                  rel="noopener noreferrer" 
+                  className="hover:text-brand-orange transition-colors"
+                >
+                  085664236522 (WhatsApp)
+                </a>
+              </li>
+              <li className="flex items-center gap-2">
+                <Mail className="w-3.5 h-3.5 text-brand-blue shrink-0" />
+                <a href="mailto:tkr.smkab@gmail.com" className="hover:text-brand-orange transition-colors">
+                  tkr.smkab@gmail.com
+                </a>
+              </li>
+              <li className="flex items-center gap-2">
+                <Globe className="w-3.5 h-3.5 text-brand-blue shrink-0" />
+                <a 
+                  href="https://tkrsmkab.blogspot.com/" 
+                  target="_blank" 
+                  rel="noopener noreferrer" 
+                  className="hover:text-brand-orange transition-colors underline decoration-brand-orange/30 decoration-2"
+                >
+                  tkrsmkab.blogspot.com
+                </a>
+              </li>
+            </ul>
+          </div>
+
+          {/* Specialities tag block */}
+          <div>
+            <h4 className="font-sans font-bold text-gray-900 dark:text-white mb-3">
+              {dict.pioneerLabel}
+            </h4>
+            <div className="flex flex-wrap gap-1.5">
+              <span className="px-2 py-0.5 rounded bg-gray-200/50 dark:bg-gray-900 text-[10px] text-gray-600 dark:text-gray-400">{dict.pioneerMesin}</span>
+              <span className="px-2 py-0.5 rounded bg-gray-200/50 dark:bg-gray-900 text-[10px] text-gray-600 dark:text-gray-400">{dict.pioneerSasis}</span>
+              <span className="px-2 py-0.5 rounded bg-gray-200/50 dark:bg-gray-900 text-[10px] text-gray-600 dark:text-gray-400">{dict.pioneerKelistrikan}</span>
+              <span className="px-2 py-0.5 rounded bg-gray-200/50 dark:bg-gray-900 text-[10px] text-gray-600 dark:text-gray-400">{dict.pioneerOtotronik}</span>
+              <span className="px-2 py-0.5 rounded bg-gray-200/50 dark:bg-gray-900 text-[10px] text-gray-600 dark:text-gray-400">{dict.pioneerPkk}</span>
+            </div>
+          </div>
+
+        </div>
+
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 border-t border-gray-200 dark:border-gray-900 mt-8 pt-6 text-center text-gray-400 text-[10px]">
+          © {new Date().getFullYear()} TKR SMK Amal Bakti Jatimulyo. All rights reserved. Powered by Google AI Studio.
+        </div>
+      </footer>
+
+    </div>
+  );
+}

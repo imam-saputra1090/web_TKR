@@ -1,0 +1,70 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React from 'react';
+
+// Dynamic resolver to prevent Vite build failures on missing files, while allowing original files if uploaded.
+const getAssetUrl = (name: string) => {
+  try {
+    return new URL(`../assets/images/${name}`, import.meta.url).href;
+  } catch {
+    return '';
+  }
+};
+
+interface LogoProps {
+  className?: string;
+  size?: number | string;
+}
+
+/**
+ * SMK Amal Bhakti Jatimulyo school logo image.
+ * Tries to load the original user logo; falls back to the generated high-quality asset if not present.
+ */
+export function SmkAmalBaktiLogo({ className = '', size = 120 }: LogoProps) {
+  const originalUrl = getAssetUrl('logo_smk_amal_bakti_1784190260233.jpg');
+  const fallbackUrl = getAssetUrl('logo_smk_amal_bakti_1784187867589.jpg');
+
+  return (
+    <img
+      src={originalUrl}
+      alt="SMK Amal Bakti Logo"
+      className={className}
+      style={{ width: size, height: size, objectFit: 'contain' }}
+      referrerPolicy="no-referrer"
+      id="img-smk-amal-bakti-logo"
+      onError={(e) => {
+        if (e.currentTarget.src !== fallbackUrl) {
+          e.currentTarget.src = fallbackUrl;
+        }
+      }}
+    />
+  );
+}
+
+/**
+ * SMK Amal Bakti TKR department badge/shield image.
+ * Tries to load the original user badge; falls back to the generated high-quality asset if not present.
+ */
+export function TkrBadgeLogo({ className = '', size = 120 }: LogoProps) {
+  const originalUrl = getAssetUrl('logo_tkr_1784190244108.jpg');
+  const fallbackUrl = getAssetUrl('logo_tkr_badge_1784187890656.jpg');
+
+  return (
+    <img
+      src={originalUrl}
+      alt="TKR Badge Logo"
+      className={className}
+      style={{ width: size, height: size, objectFit: 'contain' }}
+      referrerPolicy="no-referrer"
+      id="img-tkr-badge-logo"
+      onError={(e) => {
+        if (e.currentTarget.src !== fallbackUrl) {
+          e.currentTarget.src = fallbackUrl;
+        }
+      }}
+    />
+  );
+}
